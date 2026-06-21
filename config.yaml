@@ -1,0 +1,35 @@
+# Video AI Pipeline 配置
+
+gemini_api:
+  base_url: "http://localhost:6969"
+  # 一号规划师 session
+  planner_session_id: "planner"
+
+slicing:
+  resolution: "720p"
+  fps: 25
+  video_codec: "libx264"
+  video_bitrate: "1000k"
+  audio_codec: "aac"
+  audio_bitrate: "128k"
+  scene_threshold: 27.0
+  # 区块时长控制（秒）
+  chunk_min_sec: 180   # 每个片段最短 3 分钟
+  chunk_max_sec: 300   # 每个片段最长 5 分钟
+
+roles:
+  - name: "导演"
+    session_id: "director"
+    prompt_file: "prompts/roles/director.txt"
+  - name: "观众代表"
+    session_id: "audience"
+    prompt_file: "prompts/roles/audience.txt"
+  - name: "特效指导"
+    session_id: "vfx"
+    prompt_file: "prompts/roles/vfx.txt"
+  - name: "专场策划"
+    session_id: "special"
+    prompt_file: "prompts/roles/special.txt"
+
+review:
+  max_rounds: 3

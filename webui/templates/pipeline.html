@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% set active = "pipeline" %}
+{% block content %}
+<div class="page-header">
+    <h1>Pipeline</h1>
+    <button class="btn btn-small btn-secondary" onclick="checkProjectStatus()">🔄 刷新状态</button>
+</div>
+
+<div class="card">
+    <div class="card-body">
+        <label class="label" for="video_dir">视频目录路径</label>
+        <div class="input-row">
+            <input type="text" id="video_dir" class="input" placeholder="/path/to/video/dir 或 http://...m3u8 地址" value="" onchange="onDirChange()">
+            <button class="btn btn-secondary" onclick="browseDir()">📂 选择</button>
+        </div>
+    </div>
+</div>
+
+<div class="card">
+    <div class="card-body">
+        <div class="form-row">
+            <div class="form-group" style="flex:1">
+                <label class="label">阶段状态</label>
+                <div class="phase-strip">
+                    {% for p in phases %}
+                    <div class="phase-item" data-phase="{{ p }}" id="phase-{{ p }}">
+                        <div class="phase-dot pending"></div>
+                        <span class="phase-name">{{ p }}</span>
+                    </div>
+                    {% endfor %}
+                </div>
+            </div>
+            <div class="form-group" style="flex:0; min-width:140px">
+                <label class="label" for="start-phase">起始阶段</label>
+                <select id="start-phase" class="input">
+                    {% for p in phases %}
+                    <option value="{{ p }}" {% if loop.first %}selected{% endif %}>{{ p }}</option>
+                    {% endfor %}
+                </select>
+                <div id="resume-hint" class="hint-text" style="display:none">📌 检测到已有进度，将从中断处继续</div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="card">
+    <div class="card-body">
+        <div class="btn-row">
+            <button class="btn btn-primary" id="btn-start" onclick="startPipeline()">▶ 开始运行</button>
+            <button class="btn btn-danger" id="btn-stop" onclick="stopPipeline()" disabled>⏹ 停止</button>
+        </div>
+        <div id="status-text" class="status-text">就绪</div>
+    </div>
+</div>
+
+<div class="card">
+    <div class="card-header">
+        <span>📋 实时日志</span>
+        <button class="btn btn-small" onclick="clearLog()">清空</button>
+    </div>
+    <div class="card-body log-area" id="log-area">
+        <div class="log-placeholder">等待运行...</div>
+    </div>
+</div>
+{% endblock %}

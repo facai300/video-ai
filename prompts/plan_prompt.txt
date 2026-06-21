@@ -1,0 +1,40 @@
+基于附件中所有角色的讨论和建议，为每个内容生成剪辑方案。
+
+可用的命令行工具：
+- ffmpeg：剪切、拼接、滤镜、调色、变速、音频处理、转场
+- ffprobe：获取视频元信息
+- python -c：复杂逻辑处理
+
+关键约束：不要使用 filter_complex 同时处理多条视频流！ffmpeg 的滤镜不能同时接收视频和音频输入。
+请使用分步命令替代复杂的 filter_complex：
+
+1. 截取各段：
+   ffmpeg -ss <start> -to <end> -i 原视频.mp4 -c copy temp_1.mp4
+   ffmpeg -ss <start> -to <end> -i 原视频.mp4 -c copy temp_2.mp4
+
+2. 需要特效时，分别处理各段（滤镜只能处理单条视频流）：
+   ffmpeg -i temp_1.mp4 -vf "eq=brightness=0.1" -af "volume=1.5" temp_1_processed.mp4
+
+3. 合并所有片段：
+   echo "file temp_1_processed.mp4" > concat_list.txt
+   echo "file temp_2.mp4" >> concat_list.txt
+   ffmpeg -f concat -safe 0 -i concat_list.txt -c copy output.mp4
+
+4. 清理临时文件（可选）：
+   rm temp_*.mp4 concat_list.txt
+
+每个方案必须输出可执行的剪辑命令（针对原视频进行操作）。
+几个内容就输出几个方案，一一对应。
+
+输出 JSON 格式（严格按此格式，不要加 markdown 标记）：
+{
+  "plans": [
+    { "content": "内容标题", "plan": "可执行的命令行" },
+    { "content": "内容标题", "plan": "可执行的命令行" }
+  ]
+}
+
+原始视频路径：{original_path}
+
+各片段时间范围（用于在原视频中定位）：
+{segment_times}

@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Video AI Pipeline</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <nav class="navbar">
+        <div class="nav-inner">
+            <a href="/" class="brand">🎬 Video AI Pipeline</a>
+            <div class="nav-links">
+                <a href="/" class="nav-link {% if active == 'pipeline' %}active{% endif %}">Pipeline</a>
+                <a href="/prompt-lab" class="nav-link {% if active == 'prompt_lab' %}active{% endif %}">Prompt Lab</a>
+                <a href="/projects" class="nav-link {% if active == 'projects' %}active{% endif %}">Projects</a>
+            </div>
+        </div>
+    </nav>
+    <main class="container">
+        {% block content %}{% endblock %}
+    </main>
+    <div id="toast" class="toast"></div>
+    <script src="/static/app.js"></script>
+</body>
+</html>

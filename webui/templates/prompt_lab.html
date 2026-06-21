@@ -1,0 +1,123 @@
+{% extends "base.html" %}
+{% set active = "prompt_lab" %}
+{% block content %}
+<div class="page-header">
+    <h1>Prompt Lab</h1>
+    <span class="subtitle">测试和固化各阶段的 prompt</span>
+</div>
+
+<div class="card">
+    <div class="card-body">
+        <div class="form-row">
+            <div class="form-group">
+                <label class="label" for="phase-select">阶段</label>
+                <select id="phase-select" class="input" onchange="onPhaseChange()">
+                    <option value="describe">describe</option>
+                    <option value="discuss">discuss</option>
+                    <option value="plan">plan</option>
+                    <option value="review">review</option>
+                </select>
+            </div>
+            <div class="form-group" id="role-group" style="display:none">
+                <label class="label" for="role-select">角色</label>
+                <select id="role-select" class="input" onchange="onRoleChange()">
+                    <option value="">（无）</option>
+                    <option value="roles/director">导演</option>
+                    <option value="roles/audience">观众代表</option>
+                    <option value="roles/vfx">特效指导</option>
+                    <option value="roles/special">专场策划</option>
+                </select>
+            </div>
+            <div class="form-group" id="round-group" style="display:none">
+                <label class="label" for="round-select">轮次</label>
+                <select id="round-select" class="input" onchange="onPhaseChange()">
+                    <option value="round1">第一轮</option>
+                    <option value="round2">第二轮</option>
+                </select>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="card">
+    <div class="card-body">
+        <div class="form-row">
+            <div class="form-group" style="flex:2">
+                <label class="label" for="video-file">视频文件（可选，Describe 阶段使用）</label>
+                <div class="input-row">
+                    <input type="text" id="video-file" class="input" placeholder="留空则不发送视频" value="">
+                    <button class="btn btn-secondary" onclick="browseVideoFile()">📂 选择</button>
+                </div>
+            </div>
+            <div class="form-group" style="flex:0">
+                <label class="label">&nbsp;</label>
+                <label class="checkbox-label">
+                    <input type="checkbox" id="attach-video" checked>
+                    附加视频
+                </label>
+            </div>
+        </div>
+        <div class="form-row" id="attach-file-row" style="display:none; margin-top: 10px;">
+            <div class="form-group" style="flex:2">
+                <label class="label" for="attach-file">文档附件</label>
+                <div class="input-row">
+                    <input type="text" id="attach-file" class="input" placeholder="文档路径" value="">
+                    <button class="btn btn-secondary" onclick="browseAttachFile()">📂 选择</button>
+                    <button class="btn btn-small btn-secondary" onclick="autoDetectAttachFile()">自动检测</button>
+                </div>
+            </div>
+            <div class="form-group" style="flex:0">
+                <label class="label">&nbsp;</label>
+                <label class="checkbox-label">
+                    <input type="checkbox" id="attach-file-cb" checked>
+                    附加文件
+                </label>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="card">
+    <div class="card-header">
+        <span>✏️ Prompt 编辑器</span>
+        <div class="header-badges">
+            <span id="prompt-status-badge" class="badge">未测试</span>
+        </div>
+    </div>
+    <div class="card-body">
+        <textarea id="prompt-editor" class="textarea" rows="12"></textarea>
+        <div class="btn-row" style="margin-top:12px">
+            <button class="btn btn-primary" onclick="sendTest()">📤 发送测试</button>
+            <button class="btn btn-success" onclick="savePrompt()">💾 保存</button>
+            <button class="btn btn-secondary" onclick="resetPrompt()">↩ 恢复原始</button>
+            <button class="btn btn-info" onclick="approvePrompt()">✓ 批准固化</button>
+        </div>
+    </div>
+</div>
+
+<div class="card">
+    <div class="card-header">
+        <span>📥 响应结果</span>
+    </div>
+    <div class="card-body">
+        <pre id="response-area" class="response-area"><span class="placeholder">等待测试...</span></pre>
+    </div>
+</div>
+
+<div class="card">
+    <div class="card-header">
+        <span>📜 测试历史</span>
+        <button class="btn btn-small" onclick="loadHistory()">刷新</button>
+    </div>
+    <div class="card-body">
+        <table id="history-table" class="table">
+            <thead>
+                <tr><th>时间</th><th>阶段</th><th>状态</th></tr>
+            </thead>
+            <tbody>
+                <tr><td colspan="3" class="placeholder">暂无记录</td></tr>
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endblock %}

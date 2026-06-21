@@ -1,0 +1,15 @@
+# Python
+venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# 项目输出（视频文件、项目数据）
+projects/
+
+# 系统
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
