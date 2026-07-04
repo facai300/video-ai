@@ -1,18 +1,26 @@
-"""阶段2: 描述 — AI 描述每个视频片段"""
+"""阶段3: 描述 — 两段式：先发送确认，再获取逐段描述，追加到描述文档"""
 
 from pathlib import Path
 
-from utils.gemini_api import chat_raw
+from utils.gemini_api import send_with_tracking
 from utils.project import save_project, save_prompt, save_response
 
 
 def run(project: dict, config: dict) -> dict:
     """执行描述阶段"""
-    segments = project.get("segments", [])
+    # 重置 planner 会话，确保每次任务从新会话开始
+    conversations = project.setdefault("conversations", {})
+    if "planner" in conversations:
+        del conversations["planner"]
+        save_project(project)
 
-    # 如果项目里没有片段记录，尝试从目录扫描（兼容旧项目或切片未正确记录）
+    segments = project.get("segments", [])
+    video_dir = Path(project["video_dir"])
+    desc_dir = video_dir / "descriptions"
+    desc_dir.mkdir(exist_ok=True)
+
     if not segments:
-        seg_dir = Path(project["project_dir"]) / "segments"
+        seg_dir = video_dir / "segments"
         if seg_dir.exists():
             found = sorted(seg_dir.glob("*.mp4"))
             if found:
@@ -22,48 +30,76 @@ def run(project: dict, config: dict) -> dict:
             else:
                 raise RuntimeError(f"segments 目录 {seg_dir} 中没有 mp4 文件")
         else:
-            raise RuntimeError("没有片段需要描述，且 segments 目录不存在")
+            raise RuntimeError("没有片段需要描述")
 
-    prompt_file = Path("prompts") / "describe_prompt.txt"
-    base_prompt = prompt_file.read_text(encoding="utf-8")
+    ack_prompt = Path("prompts/describe_role_ack.txt").read_text(encoding="utf-8")
+    desc_prompt = Path("prompts/describe_role_desc.txt").read_text(encoding="utf-8")
+
+    described = project.get("descriptions", {})
+
+    # ====== 第一遍：依次发送片段给 Gemini，只确认收到 ======
+    print("\n  [第一遍] 发送切片给描述角色确认...")
+    for seg_path in segments:
+        seg_name = Path(seg_path).stem
+        if seg_name in described:
+            print(f"  [跳过-已处理] {seg_name}")
+            continue
+
+        print(f"  [发送] {seg_name} → 确认中 ...")
+        save_prompt(project, f"describe_ack_{seg_name}", ack_prompt)
+
+        resp = send_with_tracking(
+            ack_prompt, "planner", project, config,
+            files=[seg_path],
+        )
+        save_response(project, f"describe_ack_{seg_name}", {"response": resp})
+        print(f"    ⬆ 已确认: {resp.strip() or '1'}")
+
+    print("  ✓ 所有切片已发送确认")
+
+    # ====== 第二遍：逐个获取描述，追加到文档 ======
+    print("\n  [第二遍] 获取每个片段的描述...")
+
+    desc_summary = desc_dir / "descriptions.md"
 
     for seg_path in segments:
         seg_name = Path(seg_path).stem
-        if seg_name in project.get("descriptions", {}):
-            print(f"  [跳过] {seg_name} 已描述")
-            continue
+
+        if seg_name in described:
+            desc_file = Path(described[seg_name])
+            if desc_file.exists():
+                print(f"  [跳过] {seg_name} 已描述")
+                continue
 
         print(f"  [描述] {seg_name} ...")
+        # 替换视频名称变量，无需再上传视频（会话中已有）
+        prompt_with_name = desc_prompt.replace("{video_name}", seg_name)
+        save_prompt(project, f"describe_desc_{seg_name}", prompt_with_name)
 
-        prompt = base_prompt
-        save_prompt(project, f"describe_{seg_name}", prompt)
-
-        response = chat_raw(
-            prompt,
-            session_id=config["gemini_api"]["planner_session_id"],
-            files=[seg_path],
+        response = send_with_tracking(
+            prompt_with_name, "planner", project, config,
         )
-        save_response(project, f"describe_{seg_name}", {"response": response})
+        save_response(project, f"describe_desc_{seg_name}", {"response": response})
 
-        project.setdefault("descriptions", {})[seg_name] = response
+        desc_file = desc_dir / f"{seg_name}.md"
+        desc_file.write_text(response, encoding="utf-8")
+
+        segment_times = project.get("segment_times", {})
+        t = segment_times.get(seg_name, {})
+        header = f"## {seg_name}"
+        if t:
+            header += f"（{t.get('start_tc','?')} → {t.get('end_tc','?')}，时长 {t.get('duration','?')}s）"
+
+        entry = f"{header}\n{response}\n\n"
+        with open(desc_summary, "a", encoding="utf-8") as f:
+            f.write(entry)
+
+        described[seg_name] = str(desc_file)
+        project["descriptions"] = described
         save_project(project)
 
-    # 写出汇总的描述文档（附带时间码，供讨论阶段和方案阶段使用）
-    segment_times = project.get("segment_times", {})
-    desc_lines = []
-    for seg_name, text in project["descriptions"].items():
-        t = segment_times.get(seg_name, {})
-        if t:
-            header = f"## {seg_name}（{t.get('start_tc','?')} → {t.get('end_tc','?')}，时长 {t.get('duration','?')}s）"
-        else:
-            header = f"## {seg_name}"
-        desc_lines.append(f"{header}\n{text}\n")
-    desc_content = "\n".join(desc_lines)
-    desc_file = Path(project["project_dir"]) / "responses" / "descriptions.md"
-    desc_file.write_text(desc_content, encoding="utf-8")
-    project["descriptions_file"] = str(desc_file)
-
-    project["current_phase"] = "discuss"
+    project["descriptions_file"] = str(desc_summary)
+    project["current_phase"] = "plan"
     save_project(project)
-    print(f"  ✓ 描述完成: {len(project['descriptions'])} 个片段 → {desc_file.name}")
+    print(f"\n  ✓ 描述完成: {len(described)} 个片段 → {desc_dir}/")
     return project

@@ -2,8 +2,16 @@
 
 gemini_api:
   base_url: "http://localhost:6969"
-  # 一号规划师 session
-  planner_session_id: "planner"
+  model: "gemini-3-flash"
+  # 描述角色/剪辑师使用同一个 conversation (有状态持续对话)
+  # conversation_id 由服务器首次请求时自动生成，保存在 project.json 中
+
+deepseek_api:
+  base_url: "http://localhost:6969"
+  model: "deepseek/deepseek-v3"
+  # 运营策划 conversation_id
+  # 修复角色 conversation_id
+  # 均由服务器自动生成，保存在 project.json 中
 
 slicing:
   resolution: "720p"
@@ -14,22 +22,8 @@ slicing:
   audio_bitrate: "128k"
   scene_threshold: 27.0
   # 区块时长控制（秒）
-  chunk_min_sec: 180   # 每个片段最短 3 分钟
-  chunk_max_sec: 300   # 每个片段最长 5 分钟
-
-roles:
-  - name: "导演"
-    session_id: "director"
-    prompt_file: "prompts/roles/director.txt"
-  - name: "观众代表"
-    session_id: "audience"
-    prompt_file: "prompts/roles/audience.txt"
-  - name: "特效指导"
-    session_id: "vfx"
-    prompt_file: "prompts/roles/vfx.txt"
-  - name: "专场策划"
-    session_id: "special"
-    prompt_file: "prompts/roles/special.txt"
+  chunk_min_sec: 180
+  chunk_max_sec: 300
 
 review:
   max_rounds: 3

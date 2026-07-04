@@ -1,4 +1,4 @@
-"""阶段5: 执行 — 执行剪辑方案"""
+"""阶段6: 执行 — 剪辑师 Gemini 生成命令 → 执行 → 出错送修复 DeepSeek"""
 
 import json
 import os
@@ -8,49 +8,111 @@ import threading
 import time
 from pathlib import Path
 
-from utils.ffmpeg import run_command
-from utils.gemini_api import chat_raw
+from utils.gemini_api import send_with_tracking as gemini_send
+from utils.deepseek_api import send_with_tracking as ds_send
 from utils.project import save_project, save_prompt, save_response
+
+COMMANDS_LOG = "commands_log.json"
+
+
+def _load_commands_log(project: dict) -> list:
+    log_path = Path(project["video_dir"]) / COMMANDS_LOG
+    if log_path.exists():
+        try:
+            return json.loads(log_path.read_text(encoding="utf-8"))
+        except Exception:
+            return []
+    return []
+
+
+def _append_command_log(project: dict, entry: dict):
+    log_path = Path(project["video_dir"]) / COMMANDS_LOG
+    log = _load_commands_log(project)
+    log.append(entry)
+    log_path.write_text(json.dumps(log, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def run(project: dict, config: dict) -> dict:
-    """执行方案阶段"""
+    """执行阶段"""
     plans = project.get("plans", [])
     if not plans:
         raise RuntimeError("没有方案需要执行")
 
-    outputs = project.get("outputs", [])
-    proj_dir = Path(project["project_dir"])
-    output_dir = proj_dir / "output"
+    video_dir = Path(project["video_dir"])
+    output_dir = video_dir / "output"
     output_dir.mkdir(parents=True, exist_ok=True)
+    tmp_dir = Path("/tmp") / f"video_ai_{project.get('project_name', 'output')}"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
 
-    # 命令在项目根目录执行（原视频路径 projects/test/original/clip.mp4 等相对于此）
-    exec_cwd = str(proj_dir.resolve().parent.parent) if not Path(proj_dir).is_absolute() else str(proj_dir)
+    outputs = project.get("outputs", [])
+
+    editor_prompt = Path("prompts/editor_prompt.txt").read_text(encoding="utf-8")
+    fixer_prompt = Path("prompts/fixer_prompt.txt").read_text(encoding="utf-8")
+
+    exec_cwd = str(video_dir)
 
     for i, plan in enumerate(plans):
-        content_name = plan.get("content", f"方案_{i+1}")
-        command = plan.get("plan", "")
+        from phases.plan import plan_content_name, plan_to_text
+        content_name = plan_content_name(plan)
+        plan_text = plan_to_text(plan)
 
-        # 检查是否已执行成功
         existing = [o for o in outputs if o.get("content") == content_name and o.get("status") == "success"]
         if existing:
             print(f"  [跳过] {content_name} 已执行")
             continue
 
-        if not command:
-            print(f"  [跳过] {content_name} 无可执行命令")
+        if not plan_text:
+            print(f"  [跳过] {content_name} 无内容")
             continue
 
-        print(f"  [执行] {content_name}")
-        # 自动修正 ffmpeg 命令（-to 挪到 -i 后面）
-        fixed = _fix_command(command)
-        if fixed != command:
-            print(f"    ⚙ 已自动修正命令: -to 已移到 -i 后面")
-            command = fixed
-        print(f"    命令: {command}")
-        print(f"    开始执行，最长等待 1800s...")
+        # ====== 1. 发送方案到剪辑师 Gemini 生成命令行 ======
+        print(f"\n  [生成命令] {content_name} ...")
 
-        planner_session = config["gemini_api"]["planner_session_id"]
+        # 传入源视频信息和片段时间码（命令直接操作源视频，不是切片）
+        originals = project.get("originals", [])
+        source_info = "\n".join(f"    {i+1}. {o}" for i, o in enumerate(originals))
+        segment_times = project.get("segment_times", {})
+        times_text = "\n".join(
+            f"    {name}: {t.get('start_tc','?')} → {t.get('end_tc','?')} ({t.get('duration','?')}s)"
+            for name, t in sorted(segment_times.items())
+        ) if segment_times else "    无片段时间信息（直接使用源视频全程）"
+
+        user_message = (
+            f"{editor_prompt}\n\n"
+            f"剪辑方案：\n{plan_text}\n\n"
+            f"源视频：\n{source_info}\n\n"
+            f"片段时间（以源视频为准）：\n{times_text}\n\n"
+            f"中间产物放临时目录：{tmp_dir}"
+        )
+        save_prompt(project, f"editor_{i+1}", user_message)
+
+        command_response = gemini_send(
+            user_message,
+            "planner", project, config,
+        )
+        save_response(project, f"editor_{i+1}", {"response": command_response})
+
+        command = _extract_command(command_response)
+        if not command:
+            print(f"    ✗ 无法从 Gemini 输出中提取命令")
+            outputs.append({
+                "content": content_name,
+                "error": "无法提取命令",
+                "status": "failed",
+            })
+            continue
+
+        print(f"    命令: {command[:160]}...")
+
+        _append_command_log(project, {
+            "type": "command_generated",
+            "content": content_name,
+            "plan_index": i,
+            "command": command,
+            "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+        })
+
+        # ====== 2. 执行命令（最多重试 3 次）=======
         max_retries = 3
         success = False
         last_error = ""
@@ -62,7 +124,6 @@ def run(project: dict, config: dict) -> dict:
                     command, shell=True, cwd=exec_cwd,
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 )
-                # 合并 stdout + stderr，独立线程读取
                 output_buf = []
                 last_progress = ""
                 def _reader(fd, buf):
@@ -98,33 +159,44 @@ def run(project: dict, config: dict) -> dict:
             except subprocess.TimeoutExpired:
                 elapsed = time.time() - t0
                 proc.kill()
-                if last_progress:
-                    last_error = f"命令执行超时（{elapsed:.0f}s）：{last_progress}"
-                else:
-                    last_error = f"命令执行超时（{elapsed:.0f}s）"
-                print(f"    ⚠ 执行超时 (尝试 {attempt+1}/{max_retries}) — {elapsed:.0f}s")
-                if last_progress:
-                    print(f"    ⚠ 最后进度: {last_progress}")
+                last_error = f"命令执行超时（{elapsed:.0f}s）：{last_progress}" if last_progress else f"命令执行超时（{elapsed:.0f}s）"
+                print(f"    ⚠ 超时 (尝试 {attempt+1}/{max_retries})")
+                _append_command_log(project, {
+                    "type": "execution_timeout",
+                    "content": content_name,
+                    "plan_index": i,
+                    "attempt": attempt + 1,
+                    "command": command,
+                    "elapsed_sec": round(elapsed, 1),
+                    "last_error": last_error,
+                    "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+                })
                 if attempt < max_retries - 1:
-                    command = _retry_with_gemini(project, config, i, attempt, content_name, command, last_error)
-                    plan["plan"] = command
+                    command = _fix_with_deepseek(fixer_prompt, content_name, command, last_error,
+                                                  project, config, f"execute_retry_{i+1}_attempt_{attempt+1}")
                     continue
                 break
+
             if result.returncode == 0:
-                # 把生成的文件搬到 output 目录
                 out_info = ""
-                import glob as _glob
                 for pattern in ("*.mp4", "*.jpg", "*.png", "*.gif"):
-                    for f in _glob.glob(str(Path(exec_cwd) / pattern)):
-                        src = Path(f)
-                        if src.parent.resolve() == output_dir.resolve():
-                            continue  # 已经在 output 里
-                        dst = output_dir / src.name
-                        shutil.move(str(src), str(dst))
+                    for f in sorted(tmp_dir.glob(pattern)):
+                        dst = output_dir / f.name
+                        shutil.move(str(f), str(dst))
                         size = dst.stat().st_size / 1024 / 1024
                         out_info += f" {dst.name}({size:.1f}MB)"
                 if not out_info:
+                    for pattern in ("*.mp4",):
+                        for f in sorted(video_dir.glob(pattern)):
+                            if f.parent.resolve() == output_dir.resolve():
+                                continue
+                            dst = output_dir / f.name
+                            shutil.move(str(f), str(dst))
+                            size = dst.stat().st_size / 1024 / 1024
+                            out_info += f" {dst.name}({size:.1f}MB)"
+                if not out_info:
                     out_info = "（未找到输出文件）"
+
                 outputs.append({
                     "content": content_name,
                     "command": command,
@@ -132,23 +204,41 @@ def run(project: dict, config: dict) -> dict:
                     "status": "success",
                 })
                 print(f"    ✓ 执行成功 ({elapsed:.0f}s →{out_info})")
+                _append_command_log(project, {
+                    "type": "execution_success",
+                    "content": content_name,
+                    "plan_index": i,
+                    "attempt": attempt + 1,
+                    "command": command,
+                    "elapsed_sec": round(elapsed, 1),
+                    "output_files": out_info,
+                    "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+                })
                 success = True
                 break
             else:
                 lines = stdout_text.strip().split("\n")
-                # 真正的错误通常在最后（not found、Invalid、Error 等），忽略 libx264 统计行
                 real_errors = [l for l in lines if any(k in l.lower() for k in (
                     "not found", "invalid", "error", "cannot", "aborting", "unknown",
                     "no such", "failed", "parsing"
                 ))]
                 error_lines = [l for l in lines if not l.startswith("[libx264") and not l.startswith("[aac")]
                 last_error = "\n".join(real_errors[-10:])[-2000:] if real_errors else "\n".join(error_lines[-5:])[-2000:]
-                print(f"    ⚠ 执行失败 (尝试 {attempt+1}/{max_retries}) — exit={result.returncode}, {elapsed:.0f}s")
-                print(f"    错误: {last_error}")
-
+                print(f"    ⚠ 执行失败 (尝试 {attempt+1}/{max_retries}) — exit={result.returncode}")
+                _append_command_log(project, {
+                    "type": "execution_failure",
+                    "content": content_name,
+                    "plan_index": i,
+                    "attempt": attempt + 1,
+                    "command": command,
+                    "exit_code": result.returncode,
+                    "elapsed_sec": round(elapsed, 1),
+                    "last_error": last_error[:500],
+                    "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+                })
                 if attempt < max_retries - 1:
-                    command = _retry_with_gemini(project, config, i, attempt, content_name, command, last_error)
-                    plan["plan"] = command
+                    command = _fix_with_deepseek(fixer_prompt, content_name, command, last_error,
+                                                  project, config, f"execute_retry_{i+1}_attempt_{attempt+1}")
 
         if not success:
             outputs.append({
@@ -157,56 +247,41 @@ def run(project: dict, config: dict) -> dict:
                 "error": last_error,
                 "status": "failed",
             })
-            print(f"    ✗ {content_name}: 执行失败（已重试 {max_retries} 次，最后错误: {last_error[:80]}）")
+            print(f"    ✗ {content_name}: 执行失败（已重试 {max_retries} 次）")
+
+    try:
+        if tmp_dir.exists():
+            shutil.rmtree(tmp_dir)
+    except Exception:
+        pass
 
     project["outputs"] = outputs
-    project["current_phase"] = "review"
+    project["current_phase"] = "done"
     save_project(project)
-    print(f"  ✓ 执行完成: {len(outputs)} 个方案")
+    print(f"\n  ✓ 执行完成: {len(outputs)} 个方案 → {output_dir}/")
     return project
 
 
-def _retry_with_gemini(project: dict, config: dict, plan_idx: int, attempt: int,
-                       content_name: str, command: str, error: str) -> str:
-    """将错误送回 gemini 重新生成命令"""
-    planner_session = config["gemini_api"]["planner_session_id"]
-    fix_prompt = (
-        f"上一个方案执行失败，请修正后重新输出。\n\n"
-        f"内容: {content_name}\n"
-        f"上次命令: {command}\n"
-        f"错误: {error}\n\n"
-        f"注意：filter_complex 不能同时接收视频流和音频流作为输入！\n"
-        f"务必把视频滤镜（trim/setpts/eq/boxblur/fade）和音频滤镜（atrim/asetpts/atempo）分开写。\n"
-        f"正确写法：\n"
-        f'  [v1]trim=start=10:end=20,setpts=PTS-STARTPTS[v1_f];\n'
-        f'  [a1]atrim=start=10:end=20,asetpts=PTS-STARTPTS[a1_f];\n'
-        f'错误写法（不要这样）：\n'
-        f'  [v1][a1]atrim=...  ← 不能把 video 和 audio 同时输入一个滤镜\n\n'
-        f"请严格按原格式输出 JSON：\n"
-        f'{{"content": "{content_name}", "plan": "修正后的命令行"}}\n'
-        f"注意使用绝对路径访问源文件：{project.get('originals', [''])[0]}"
-    )
-    save_prompt(project, f"execute_retry_{plan_idx+1}_attempt_{attempt+1}", fix_prompt)
-    retry_response = chat_raw(fix_prompt, session_id=planner_session)
-    save_response(project, f"execute_retry_{plan_idx+1}_attempt_{attempt+1}", {"response": retry_response})
+def _fix_with_deepseek(fixer_template: str, content_name: str, command: str,
+                        error: str, project: dict, config: dict, log_label: str) -> str:
+    """将错误发送到修复角色 DeepSeek 修正命令"""
+    fix_message = fixer_template.replace("{command}", command).replace("{error}", error)
+    save_prompt(project, log_label, fix_message)
+    retry_response = ds_send(fix_message, "fixer", project, config)
+    save_response(project, log_label, {"response": retry_response})
     return _extract_command(retry_response)
 
 
 def _extract_command(response: str) -> str:
-    """从 gemini 响应中提取可执行命令"""
+    """从 AI 响应中提取可执行命令"""
     text = response.strip()
-
-    # 去掉 markdown 代码块标记
     if text.startswith("```"):
-        # 去掉第一行（```json 或 ```）
         first_nl = text.find("\n")
         if first_nl != -1:
             text = text[first_nl + 1:]
     if text.endswith("```"):
         text = text[:-3].rstrip()
     text = text.strip()
-
-    # 尝试解析 JSON
     try:
         data = json.loads(text)
         if isinstance(data, dict):
@@ -216,62 +291,4 @@ def _extract_command(response: str) -> str:
                 return data["plans"][0].get("plan", text)
     except json.JSONDecodeError:
         pass
-
-    # 不是 JSON，直接当命令返回
     return text
-
-
-def _fix_command(cmd: str) -> str:
-    """修正 ffmpeg 命令中常见的语法问题"""
-    import re
-
-    # 修正 ffmpeg 拼写错误
-    cmd = cmd.replace("ffmpegs ", "ffmpeg ").replace("ffmpegs", "ffmpeg ")
-
-    # 在缺失 && 的地方自动插入（多个命令连在一起时）
-    cmd = re.sub(r"\.(mp4|ts|mov|avi|mkv|txt) +(ffmpeg|echo|rm)\b", r".\1 && \2", cmd)
-
-    # 对 && 分隔的多条命令分别处理
-    parts = cmd.split(" && ")
-    fixed = []
-    for part in parts:
-        part = part.strip()
-        if part.startswith("ffmpeg") or "/ffmpeg" in part:
-            part = _fix_ffmpeg_order(part)
-        fixed.append(part)
-    return " && ".join(fixed)
-
-
-def _fix_ffmpeg_order(cmd: str) -> str:
-    """把 -to 从 -i 前面挪到后面"""
-    import re
-
-    to_match = re.search(r'-to\s+([\d:.]+)', cmd)
-    if not to_match:
-        return cmd
-
-    i_pos = cmd.find(" -i ")
-    to_pos = cmd.find("-to ")
-
-    if i_pos == -1 or to_pos == -1 or to_pos > i_pos:
-        return cmd
-
-    to_arg = to_match.group(0)
-
-    # 删掉 -i 前面的 -to 及其值
-    before_i = cmd[:i_pos]
-    before_i_clean = before_i.replace(to_arg, "", 1).strip()
-    after_i = cmd[i_pos:]
-
-    # 找到 -i 后面第一个空格后的位置（输入文件名之后）
-    # after_i 格式: -i input.mp4 -vf "eq=..." out.mp4
-    parts = after_i.split(None, 2)  # ["-i", "input.mp4", "-vf ... out.mp4"]
-    if len(parts) >= 3:
-        cmd_fixed = before_i_clean + " " + parts[0] + " " + parts[1] + " " + to_arg + " " + parts[2]
-    elif len(parts) == 2:
-        cmd_fixed = before_i_clean + " " + parts[0] + " " + parts[1] + " " + to_arg
-    else:
-        cmd_fixed = before_i_clean + " " + after_i + " " + to_arg
-
-    # 清理多余空格
-    return " ".join(cmd_fixed.split())

@@ -1,0 +1,204 @@
+{% extends "base.html" %}
+{% block title %}命令日志{% endblock %}
+{% block head %}
+<style>
+  .log-card {
+    background: var(--card-bg, #1a1a2e);
+    border-radius: 8px;
+    padding: 16px;
+    margin-bottom: 20px;
+  }
+  .log-card h3 {
+    margin: 0 0 12px 0;
+    font-size: 16px;
+    color: var(--accent, #e94560);
+  }
+  .log-entry {
+    background: rgba(0,0,0,0.3);
+    border-radius: 6px;
+    padding: 12px;
+    margin-bottom: 10px;
+    font-family: 'Courier New', monospace;
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  .log-entry .meta {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    color: #888;
+    margin-bottom: 6px;
+  }
+  .log-entry .meta .badge {
+    display: inline-block;
+    padding: 1px 8px;
+    border-radius: 10px;
+    font-size: 10px;
+    font-weight: bold;
+  }
+  .badge-success { background: #1b5e20; color: #a5d6a7; }
+  .badge-failure { background: #b71c1c; color: #ef9a9a; }
+  .badge-timeout { background: #e65100; color: #ffcc80; }
+  .badge-info    { background: #0d47a1; color: #90caf9; }
+  .log-entry .command {
+    background: #0a0a1a;
+    padding: 8px 10px;
+    border-radius: 4px;
+    color: #e0e0e0;
+    word-break: break-all;
+    white-space: pre-wrap;
+    margin: 4px 0;
+  }
+  .log-entry .error {
+    background: #1a0000;
+    padding: 6px 10px;
+    border-radius: 4px;
+    color: #ff8a80;
+    margin-top: 4px;
+    white-space: pre-wrap;
+  }
+  .empty-state {
+    text-align: center;
+    padding: 60px 20px;
+    color: #666;
+  }
+  .loading { text-align: center; padding: 40px; color: #888; }
+  .filter-bar {
+    margin-bottom: 16px;
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .filter-bar select, .filter-bar input {
+    background: #16213e;
+    border: 1px solid #333;
+    color: #e0e0e0;
+    padding: 6px 12px;
+    border-radius: 4px;
+    font-size: 13px;
+  }
+  .summary {
+    display: flex;
+    gap: 16px;
+    margin-bottom: 12px;
+    flex-wrap: wrap;
+  }
+  .summary-item {
+    background: rgba(255,255,255,0.05);
+    padding: 8px 16px;
+    border-radius: 6px;
+    font-size: 13px;
+  }
+  .summary-item .num {
+    font-size: 20px;
+    font-weight: bold;
+    display: block;
+  }
+  .summary-item .label {
+    color: #888;
+  }
+</style>
+{% endblock %}
+{% block content %}
+<h2>命令执行日志</h2>
+<p style="color:#888;margin-top:4px;">查看所有项目的剪辑命令执行记录</p>
+
+<div id="log-container">
+  <div class="loading">加载中...</div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+async function loadLogs() {
+  const container = document.getElementById('log-container');
+  try {
+    const resp = await fetch('/api/command-logs');
+    const projects = await resp.json();
+
+    if (!projects.length) {
+      container.innerHTML = `
+        <div class="empty-state">
+          <h3>暂无命令日志</h3>
+          <p>运行流水线后，执行的命令会记录在这里</p>
+        </div>
+      `;
+      return;
+    }
+
+    let html = '';
+    for (const proj of projects) {
+      const entries = proj.entries || [];
+      const success = entries.filter(e => e.type === 'execution_success').length;
+      const failed = entries.filter(e => e.type === 'execution_failure').length;
+      const timeout = entries.filter(e => e.type === 'execution_timeout').length;
+
+      html += `
+        <div class="log-card">
+          <h3>📁 ${proj.project}</h3>
+          <div class="summary">
+            <div class="summary-item">
+              <span class="num">${entries.length}</span>
+              <span class="label">总记录</span>
+            </div>
+            <div class="summary-item">
+              <span class="num" style="color:#a5d6a7">${success}</span>
+              <span class="label">成功</span>
+            </div>
+            <div class="summary-item">
+              <span class="num" style="color:#ef9a9a">${failed}</span>
+              <span class="label">失败</span>
+            </div>
+            <div class="summary-item">
+              <span class="num" style="color:#ffcc80">${timeout}</span>
+              <span class="label">超时</span>
+            </div>
+          </div>
+      `;
+
+      for (const entry of entries) {
+        const badgeClass = {
+          'execution_success': 'badge-success',
+          'execution_failure': 'badge-failure',
+          'execution_timeout': 'badge-timeout',
+          'command_generated': 'badge-info',
+        }[entry.type] || 'badge-info';
+
+        const label = {
+          'execution_success': '✅ 成功',
+          'execution_failure': '❌ 失败',
+          'execution_timeout': '⏰ 超时',
+          'command_generated': '⚙ 生成命令',
+        }[entry.type] || entry.type;
+
+        html += `
+          <div class="log-entry">
+            <div class="meta">
+              <span>${entry.content || ''} ${entry.attempt ? `(尝试 ${entry.attempt})` : ''}</span>
+              <span><span class="badge ${badgeClass}">${label}</span> ${entry.timestamp || ''}</span>
+            </div>
+            ${entry.command ? `<div class="command">${escapeHtml(entry.command)}</div>` : ''}
+            ${entry.last_error ? `<div class="error">${escapeHtml(entry.last_error)}</div>` : ''}
+            ${entry.elapsed_sec ? `<div style="color:#888;font-size:11px;margin-top:4px">耗时: ${entry.elapsed_sec}s</div>` : ''}
+            ${entry.output_files ? `<div style="color:#a5d6a7;font-size:11px;margin-top:2px">输出: ${entry.output_files}</div>` : ''}
+            ${entry.exit_code !== undefined ? `<div style="color:#888;font-size:11px">退出码: ${entry.exit_code}</div>` : ''}
+          </div>
+        `;
+      }
+
+      html += `</div>`;
+    }
+    container.innerHTML = html;
+  } catch (e) {
+    container.innerHTML = `<div class="empty-state"><h3>加载失败</h3><p>${e.message}</p></div>`;
+  }
+}
+
+function escapeHtml(text) {
+  const div = document.createElement('div');
+  div.textContent = text;
+  return div.innerHTML;
+}
+
+document.addEventListener('DOMContentLoaded', loadLogs);
+</script>
+{% endblock %}

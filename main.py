@@ -1,26 +1,24 @@
 #!/usr/bin/env python3
-"""Video AI Pipeline — 主入口编排"""
+"""Video AI Pipeline — 新版 6 阶段流水线"""
 
 import argparse
 import sys
-import subprocess
 from pathlib import Path
 
 import yaml
 
-from utils.project import create_project, load_project, save_project
+from utils.project import create_project, load_project
 
-# 阶段名称 => 模块映射
 PHASES = {
-    "slicing": "phases.slicing",
+    "compress": "phases.compress",
+    "slice": "phases.slice",
     "describe": "phases.describe",
-    "discuss": "phases.discuss",
     "plan": "phases.plan",
+    "validate": "phases.validate",
     "execute": "phases.execute",
-    "review": "phases.review",
 }
 
-PHASE_ORDER = ["slicing", "describe", "discuss", "plan", "execute", "review"]
+PHASE_ORDER = ["compress", "slice", "describe", "plan", "validate", "execute"]
 
 
 def load_config(path: str = None) -> dict:
@@ -31,189 +29,215 @@ def load_config(path: str = None) -> dict:
 
 
 def import_phase(name: str):
-    """动态导入阶段模块"""
     import importlib
     return importlib.import_module(f"phases.{name}")
 
 
 def run_pipeline(video_dir: str, start_phase: str, config: dict) -> dict:
-    """从指定阶段开始运行流水线"""
-    proj_name = Path(video_dir).name
-    project = None
+    video_dir = Path(video_dir).resolve()
+    proj_json = video_dir / "project.json"
 
-    # 尝试加载已有项目
-    projects_dir = Path(config.get("projects_dir", "projects"))
-    proj_json = projects_dir / proj_name / "project.json"
     if proj_json.exists():
-        print(f"📂 加载已有项目: {proj_name}")
-        project = load_project(proj_name)
+        print(f"📂 加载已有项目: {video_dir.name}")
+        project = load_project(str(video_dir))
     else:
-        print(f"🆕 创建新项目: {proj_name}")
-        project = create_project(video_dir)
+        print(f"🆕 创建新项目: {video_dir.name}")
+        project = create_project(str(video_dir))
 
     start_idx = PHASE_ORDER.index(start_phase)
     for phase in PHASE_ORDER[start_idx:]:
-        # 检查是否已完成（断点续传支持）
-        current = project.get("current_phase", "slicing")
+        current = project.get("current_phase", "compress")
         if phase != current and PHASE_ORDER.index(phase) < PHASE_ORDER.index(current):
             print(f"  [跳过] {phase} 已完成")
             continue
 
         print(f"\n{'='*50}")
-        print(f"  阶段: {phase}")
+        print(f"  阶段: {phase} ({PHASE_ORDER.index(phase)+1}/{len(PHASE_ORDER)})")
         print(f"{'='*50}")
 
         module = import_phase(phase)
         project = module.run(project, config)
 
-        if phase == "plan" and project.get("current_phase") == "plan":
-            # 审核迭代：回到 plan
-            continue
-
-        if phase == "execute" and project.get("current_phase") == "plan":
-            # 执行失败重试后回到 plan
+        if phase == "validate" and project.get("current_phase") == "validate":
+            print(f"\n  ↻ 验证迭代")
             continue
 
     status = project.get("current_phase", "unknown")
     print(f"\n{'='*50}")
     if status == "done":
-        print("  ✅ 流水线全部完成！")
+        print("  ✅ 全部完成！最终视频在 output/ 目录")
+        output_dir = Path(project["video_dir"]) / "output"
+        if output_dir.exists():
+            for f in sorted(output_dir.glob("*")):
+                size = f.stat().st_size / 1024 / 1024
+                print(f"     📹 {f.name} ({size:.1f}MB)")
     else:
         print(f"  流水线状态: {status}")
     print(f"{'='*50}")
-
     return project
 
 
-def test_prompt_mode(video_dir: str, test_phase: str, config: dict):
-    """交互式 prompt 测试模式"""
-    proj_name = Path(video_dir).name
-    projects_dir = Path(config.get("projects_dir", "projects"))
-    proj_json = projects_dir / proj_name / "project.json"
+# ========== 三个独立调试入口 ==========
 
-    if proj_json.exists():
-        project = load_project(proj_name)
-    else:
-        project = create_project(video_dir)
-
-    module = import_phase(test_phase)
-    prompt_dir = Path("prompts")
-
-    from utils.gemini_api import chat_raw, upload_video
+def test_describe(project: dict, config: dict, segment_path: str = None):
+    """调试：测试描述生成"""
+    from utils.gemini_api import send_with_tracking
     from utils.project import save_prompt, save_response
 
-    print(f"\n🧪 Prompt 测试模式 — 阶段: {test_phase}")
-    print("=" * 50)
-
-    while True:
-        # 列出相关 prompt 文件
-        if test_phase == "discuss":
-            prompt_files = [
-                prompt_dir / "discuss_round1.txt",
-                prompt_dir / "discuss_round2.txt",
-            ]
-            role_dir = prompt_dir / "roles"
-            for rf in sorted(role_dir.glob("*.txt")):
-                prompt_files.append(rf)
-        else:
-            prompt_files = sorted(prompt_dir.glob(f"{test_phase}*.txt"))
-
-        print("\n📄 相关 prompt 文件:")
-        for i, pf in enumerate(prompt_files, 1):
-            print(f"  {i}. {pf}")
-
-        print("\n   a. 执行测试请求")
-        print("   s. 查看请求/响应记录")
-        print("   q. 退出测试模式")
-        choice = input("\n选择 (编号修改文件 / a执行 / s查看 / q退出): ").strip()
-
-        if choice == "q":
-            break
-        elif choice == "a":
-            _do_test_request(project, test_phase, module, config)
-        elif choice == "s":
-            _show_records(project, test_phase)
-        elif choice.isdigit():
-            idx = int(choice) - 1
-            if 0 <= idx < len(prompt_files):
-                _edit_file(str(prompt_files[idx]))
-        else:
-            print("  无效输入")
-
-    # 固化 prompt：标记为不再修改
-    print("\n✅ 测试完成。Prompt 已就绪。")
-    project["current_phase"] = test_phase
-    save_project(project)
-
-
-def _do_test_request(project: dict, phase: str, module, config: dict):
-    """执行单次测试请求"""
-    print(f"\n  🚀 发送 {phase} 阶段测试请求...")
-    try:
-        result = module.run(project, config)
-        print(f"  ✅ 请求成功，响应已保存到 responses/")
-        # 打印最后一条响应
-        resp_dir = Path(project["project_dir"]) / "responses"
-        resp_files = sorted(resp_dir.glob(f"{phase}*.json"))
-        if resp_files:
-            import json
-            last = resp_files[-1]
-            data = json.loads(last.read_text(encoding="utf-8"))
-            text = data.get("response", "") or str(data)
-            print(f"\n  📝 响应预览 (前 500 字符):")
-            print(f"  {text[:500]}")
-    except Exception as e:
-        print(f"  ❌ 请求失败: {e}")
-
-
-def _show_records(project: dict, phase: str):
-    """显示已保存的请求/响应记录"""
-    proj_dir = Path(project["project_dir"])
-    prompt_dir = proj_dir / "prompts"
-    resp_dir = proj_dir / "responses"
-
-    print(f"\n  📁 Prompt 记录 ({prompt_dir}):")
-    for f in sorted(prompt_dir.glob(f"{phase}*")):
-        print(f"    {f.name}")
-
-    print(f"\n  📁 响应记录 ({resp_dir}):")
-    for f in sorted(resp_dir.glob(f"{phase}*")):
-        print(f"    {f.name}")
-
-
-def _edit_file(file_path: str):
-    """用编辑器打开文件"""
-    editors = ["vim", "nano", "vi"]
-    for editor in editors:
-        try:
-            subprocess.run([editor, file_path], check=True)
-            print(f"  ✅ {file_path} 已更新")
+    if not segment_path:
+        seg_dir = Path(project["video_dir"]) / "segments"
+        segments = sorted(seg_dir.glob("*.mp4"))
+        if not segments:
+            print("❌ 没有切片文件")
             return
-        except (FileNotFoundError, subprocess.CalledProcessError):
-            continue
-    print(f"  ⚠ 无法打开编辑器，请手动编辑: {file_path}")
+        print("\n可选切片文件:")
+        for i, s in enumerate(segments, 1):
+            size = s.stat().st_size / 1024 / 1024
+            print(f"  {i}. {s.name} ({size:.1f}MB)")
+        choice = input("\n选择编号: ").strip()
+        if choice.isdigit() and 1 <= int(choice) <= len(segments):
+            segment_path = str(segments[int(choice) - 1])
+        else:
+            print("❌ 无效选择")
+            return
+
+    desc_prompt = Path("prompts/describe_role_desc.txt").read_text(encoding="utf-8")
+
+    print(f"\n  [测试-描述] {Path(segment_path).name}")
+    save_prompt(project, "test_describe", desc_prompt)
+    response = send_with_tracking(desc_prompt, "planner", project, config, files=[segment_path])
+    save_response(project, "test_describe", {"response": response})
+
+    print(f"\n  📝 描述结果:")
+    print(f"  {'='*40}")
+    print(response)
+    print(f"  {'='*40}")
+
+    save = input("\n保存到 descriptions/ 目录？(y/N): ").strip().lower()
+    if save == "y":
+        seg_name = Path(segment_path).stem
+        d = Path(project["video_dir"]) / "descriptions"
+        d.mkdir(exist_ok=True)
+        (d / f"{seg_name}.md").write_text(response, encoding="utf-8")
+        print(f"  ✓ 已保存")
+
+
+def test_plan(project: dict, config: dict, desc_path: str = None):
+    """调试：测试方案生成（运营 DeepSeek）"""
+    from utils.deepseek_api import send_with_tracking as ds_send
+    from utils.project import save_prompt, save_response
+
+    if not desc_path:
+        desc_dir = Path(project["video_dir"]) / "descriptions"
+        files = sorted(desc_dir.glob("*.md"))
+        if not files:
+            print("❌ 没有描述文件")
+            return
+        print("\n可选描述文件:")
+        for i, f in enumerate(files, 1):
+            print(f"  {i}. {f.name}")
+        choice = input("\n选择编号: ").strip()
+        if choice.isdigit() and 1 <= int(choice) <= len(files):
+            desc_path = str(files[int(choice) - 1])
+        else:
+            print("❌ 无效选择")
+            return
+
+    plan_prompt = Path("prompts/plan_deepseek.txt").read_text(encoding="utf-8")
+    desc_content = Path(desc_path).read_text(encoding="utf-8")
+    user_message = f"以下是视频描述文档，请根据此制定剪辑方案：\n\n{desc_content}"
+
+    print(f"\n  [测试-方案] 发送到运营 DeepSeek ...")
+    save_prompt(project, "test_plan", user_message)
+    response = ds_send(user_message, "operations", project, config, system_prompt=plan_prompt)
+    save_response(project, "test_plan", {"response": response})
+
+    print(f"\n  📝 方案结果:")
+    print(f"  {'='*40}")
+    print(response[:1000])
+    if len(response) > 1000:
+        print("  ...（省略）")
+    print(f"  {'='*40}")
+
+
+def test_script(project: dict, config: dict, plan_path: str = None):
+    """调试：测试脚本生成（剪辑师 Gemini）"""
+    from utils.gemini_api import send_with_tracking
+    from utils.project import save_prompt, save_response
+
+    if not plan_path:
+        plans = project.get("plans", [])
+        if plans:
+            print("  使用项目中的已有方案？")
+            for i, p in enumerate(plans, 1):
+                print(f"  {i}. {p.get('content', f'方案_{i}')}")
+            choice = input("  选择编号 (留空手动输入): ").strip()
+            if choice.isdigit() and 1 <= int(choice) <= len(plans):
+                plan_text = plans[int(choice) - 1].get("plan", str(plans[int(choice) - 1]))
+            else:
+                plan_text = input("  粘贴方案文本: ")
+        else:
+            plan_text = input("  粘贴方案文本: ")
+        if not plan_text:
+            print("❌ 无方案内容")
+            return
+    else:
+        plan_text = Path(plan_path).read_text(encoding="utf-8")
+
+    editor_prompt = Path("prompts/editor_prompt.txt").read_text(encoding="utf-8")
+    tmp_dir = Path("/tmp") / f"video_ai_test_{project.get('project_name', 'test')}"
+
+    # 传入源视频信息和片段时间
+    originals = project.get("originals", [])
+    source_info = "\n".join(f"    {i+1}. {o}" for i, o in enumerate(originals))
+    segment_times = project.get("segment_times", {})
+    times_text = "\n".join(
+        f"    {name}: {t.get('start_tc','?')} → {t.get('end_tc','?')} ({t.get('duration','?')}s)"
+        for name, t in sorted(segment_times.items())
+    ) if segment_times else "    无片段时间信息"
+
+    user_message = (
+        f"{editor_prompt}\n\n"
+        f"剪辑方案：\n{plan_text}\n\n"
+        f"源视频：\n{source_info}\n\n"
+        f"片段时间（以源视频为准）：\n{times_text}\n\n"
+        f"中间产物放临时目录：{tmp_dir}"
+    )
+
+    print(f"\n  [测试-脚本] 发送到剪辑师 Gemini ...")
+    save_prompt(project, "test_script", user_message)
+    response = send_with_tracking(user_message, "planner", project, config)
+    save_response(project, "test_script", {"response": response})
+
+    print(f"\n  📝 脚本结果:")
+    print(f"  {'='*40}")
+    print(response[:1000])
+    if len(response) > 1000:
+        print("  ...（省略）")
+    print(f"  {'='*40}")
 
 
 def main():
     parser = argparse.ArgumentParser(description="Video AI Pipeline")
     parser.add_argument("video_dir", help="视频目录路径或 m3u8 地址")
-    parser.add_argument("--phase", choices=PHASE_ORDER, default="slicing",
-                        help="从哪个阶段开始（默认 slicing）")
-    parser.add_argument("--test-prompt", action="store_true",
-                        help="Prompt 测试模式（交互式测试 prompt 并保存请求/响应）")
+    parser.add_argument("--phase", choices=PHASE_ORDER, default="compress",
+                        help="从哪个阶段开始（默认 compress）")
     parser.add_argument("--config", default="config.yaml", help="配置文件路径")
+    parser.add_argument("--test", choices=["describe", "plan", "script"],
+                        help="调试模式：describe(描述) / plan(方案) / script(脚本)")
+    parser.add_argument("--segment", help="测试描述时指定切片文件")
+    parser.add_argument("--desc-file", help="测试方案时指定描述文件")
+    parser.add_argument("--plan-file", help="测试脚本时指定方案文件")
 
     args = parser.parse_args()
     config = load_config(args.config)
 
-    # 检测是否为 m3u8 地址
     from utils.ffmpeg import is_m3u8_url, download_m3u8
-    from pathlib import Path as _Path
+    import hashlib
 
     if is_m3u8_url(args.video_dir):
-        import hashlib
         url_hash = hashlib.md5(args.video_dir.encode()).hexdigest()[:12]
-        cache_dir = _Path("projects") / "_m3u8_cache" / url_hash
+        cache_dir = Path("projects") / "_m3u8_cache" / url_hash
         mp4_path = cache_dir / "input.mp4"
 
         if not mp4_path.exists():
@@ -222,7 +246,7 @@ def main():
         else:
             print(f"使用缓存: {mp4_path}")
 
-        proj_dir = _Path("projects") / f"m3u8_{url_hash}"
+        proj_dir = Path("projects") / f"m3u8_{url_hash}"
         proj_dir.mkdir(parents=True, exist_ok=True)
         target = proj_dir / "input.mp4"
         if not target.exists():
@@ -230,14 +254,25 @@ def main():
             shutil.copy2(str(mp4_path), str(target))
         video_path = str(proj_dir)
     else:
-        video_dir = _Path(args.video_dir)
+        video_dir = Path(args.video_dir)
         if not video_dir.is_dir():
             print(f"错误: 目录不存在: {video_dir}")
             sys.exit(1)
         video_path = str(video_dir)
 
-    if args.test_prompt:
-        test_prompt_mode(video_path, args.phase, config)
+    vd = Path(video_path).resolve()
+    proj_json = vd / "project.json"
+    if proj_json.exists():
+        project = load_project(video_path)
+    else:
+        project = create_project(video_path)
+
+    if args.test == "describe":
+        test_describe(project, config, args.segment)
+    elif args.test == "plan":
+        test_plan(project, config, args.desc_file)
+    elif args.test == "script":
+        test_script(project, config, args.plan_file)
     else:
         run_pipeline(video_path, args.phase, config)
 

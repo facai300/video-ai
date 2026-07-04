@@ -1,0 +1,120 @@
+{% extends "base.html" %}
+{% block title %}输出视频{% endblock %}
+{% block head %}
+<style>
+  .output-card {
+    background: var(--card-bg, #1a1a2e);
+    border-radius: 8px;
+    padding: 16px;
+    margin-bottom: 20px;
+  }
+  .output-card h3 {
+    margin: 0 0 12px 0;
+    font-size: 16px;
+    color: var(--accent, #e94560);
+  }
+  .output-card .meta {
+    font-size: 12px;
+    color: #888;
+    margin-bottom: 12px;
+  }
+  .video-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+    gap: 16px;
+  }
+  .video-item {
+    background: rgba(255,255,255,0.05);
+    border-radius: 6px;
+    overflow: hidden;
+  }
+  .video-item video {
+    width: 100%;
+    display: block;
+    background: #000;
+  }
+  .video-item .info {
+    padding: 8px 12px;
+    font-size: 13px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .video-item .size {
+    color: #888;
+    font-size: 12px;
+  }
+  .empty-state {
+    text-align: center;
+    padding: 60px 20px;
+    color: #666;
+  }
+  .empty-state h3 {
+    font-size: 20px;
+    margin-bottom: 8px;
+  }
+  .loading {
+    text-align: center;
+    padding: 40px;
+    color: #888;
+  }
+</style>
+{% endblock %}
+{% block content %}
+<h2>输出视频</h2>
+<p style="color:#888;margin-top:4px;">查看所有项目的最终成片</p>
+
+<div id="output-container">
+  <div class="loading">加载中...</div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+async function loadOutputs() {
+  const container = document.getElementById('output-container');
+  try {
+    const resp = await fetch('/api/outputs');
+    const projects = await resp.json();
+
+    if (!projects.length) {
+      container.innerHTML = `
+        <div class="empty-state">
+          <h3>暂无输出视频</h3>
+          <p>运行流水线后，完成的视频会出现在这里</p>
+        </div>
+      `;
+      return;
+    }
+
+    let html = '';
+    for (const proj of projects) {
+      html += `
+        <div class="output-card">
+          <h3>📁 ${proj.project}</h3>
+          <div class="meta">${proj.videos.length} 个视频</div>
+          <div class="video-grid">
+      `;
+      for (const v of proj.videos) {
+        html += `
+          <div class="video-item">
+            <video controls preload="metadata">
+              <source src="${v.url}" type="video/mp4">
+            </video>
+            <div class="info">
+              <span>${v.name}</span>
+              <span class="size">${v.size_mb}MB</span>
+            </div>
+          </div>
+        `;
+      }
+      html += `</div></div>`;
+    }
+    container.innerHTML = html;
+  } catch (e) {
+    container.innerHTML = `<div class="empty-state"><h3>加载失败</h3><p>${e.message}</p></div>`;
+  }
+}
+
+document.addEventListener('DOMContentLoaded', loadOutputs);
+</script>
+{% endblock %}

@@ -45,7 +45,7 @@ function checkProjectStatus() {
                 updatePhaseDotsForPhase(phase);
             } else {
                 hint.style.display = "none";
-                phaseSelect.value = "slicing";
+                phaseSelect.value = "compress";
                 resetPhaseDots();
             }
         })
@@ -170,7 +170,7 @@ function updatePhaseDots(msg) {
     }
 }
 
-const PHASE_ORDER = ["slicing", "describe", "discuss", "plan", "execute", "review"];
+const PHASE_ORDER = ["compress", "slice", "describe", "plan", "validate", "execute"];
 
 function clearLog() {
     const logArea = document.getElementById("log-area");
@@ -191,60 +191,45 @@ let currentPromptPath = "";
 let originalPromptContent = "";
 const PROMPT_BASE = "/prompts/";
 
-function onPhaseChange() {
-    const phase = document.getElementById("phase-select").value;
-    const roleGroup = document.getElementById("role-group");
-    const roundGroup = document.getElementById("round-group");
-    const attachRow = document.getElementById("attach-file-row");
+// prompt 文件 → API 映射
+const PROMPT_API_MAP = {
+    "describe_role_ack.txt":   {api: "gemini", label: "描述角色 Gemini (确认)", file_support: true},
+    "describe_role_desc.txt":  {api: "gemini", label: "描述角色 Gemini (描述)", file_support: true},
+    "plan_deepseek.txt":       {api: "deepseek", label: "运营 DeepSeek (方案)", file_support: false},
+    "validate_prompt.txt":     {api: "gemini", label: "描述角色 Gemini (验证)", file_support: true},
+    "editor_prompt.txt":       {api: "gemini", label: "剪辑师 Gemini (命令)", file_support: false},
+    "fixer_prompt.txt":        {api: "deepseek", label: "修复 DeepSeek (修复)", file_support: false},
+    "plan_prompt.txt":         {api: "gemini", label: "Gemini (旧规划)", file_support: false},
+};
 
-    // 角色/轮次：仅 discuss 显示
-    if (phase === "discuss") {
-        roleGroup.style.display = "block";
-        roundGroup.style.display = "block";
-    } else {
-        roleGroup.style.display = "none";
-        roundGroup.style.display = "none";
-    }
-
-    // 文件附件：discuss 用描述文档，plan 用讨论文档
-    if (phase === "discuss" || phase === "plan") {
-        attachRow.style.display = "flex";
-        const label = attachRow.querySelector(".label");
-        const input = document.getElementById("attach-file");
-        if (phase === "discuss") {
-            label.textContent = "描述文档（Discuss）";
-            input.placeholder = "projects/xxx/responses/descriptions.md";
-        } else {
-            label.textContent = "讨论文档（Plan）";
-            input.placeholder = "projects/xxx/responses/discussions.md";
-        }
-    } else {
-        attachRow.style.display = "none";
-    }
-    loadPrompt();
-}
-
-function onRoleChange() {
-    loadPrompt();
-}
-
-function loadPrompt() {
-    const phase = document.getElementById("phase-select").value;
-    let path = "";
-
-    if (phase === "discuss") {
-        const role = document.getElementById("role-select").value;
-        const round = document.getElementById("round-select").value;
-        if (role) {
-            path = `${role}.txt`;
-        } else {
-            path = `discuss_${round}.txt`;
-        }
-    } else {
-        path = `${phase}_prompt.txt`;
+function onPromptSelect() {
+    const path = document.getElementById("prompt-select").value;
+    if (!path) {
+        document.getElementById("prompt-editor").value = "";
+        document.getElementById("api-target").textContent = "—";
+        document.getElementById("response-area").innerHTML = '<span class="placeholder">选择 prompt 后点击「发送测试」</span>';
+        return;
     }
 
     currentPromptPath = path;
+    const fileName = path.split("/").pop();
+    const info = PROMPT_API_MAP[fileName] || {api: "gemini", label: "Gemini", file_support: false};
+
+    document.getElementById("api-target").textContent = info.label;
+    document.getElementById("api-target").style.color = info.api === "gemini" ? "#4fc3f7" : "#ffb74d";
+
+    // 文件附件：仅 Gemini 支持
+    const attachRow = document.getElementById("attach-file").closest(".form-row");
+    attachRow.style.display = info.file_support ? "flex" : "none";
+
+    // system prompt badge
+    const sysBadge = document.getElementById("system-badge");
+    sysBadge.style.display = fileName === "plan_deepseek.txt" || fileName === "fixer_prompt.txt" ? "inline" : "none";
+
+    loadPromptContent(path);
+}
+
+function loadPromptContent(path) {
     fetch(`/api/prompts/content?path=${encodeURIComponent(path)}`)
         .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
         .then(data => {
@@ -252,7 +237,6 @@ function loadPrompt() {
                 document.getElementById("prompt-editor").value = data.content;
                 originalPromptContent = data.content;
             }
-            // 检查批准状态
             updateBadge(path);
         })
         .catch(e => {
@@ -261,7 +245,7 @@ function loadPrompt() {
 }
 
 function updateBadge(path) {
-    fetch(`/api/prompts/content?path=${path.replace('.txt', '.approved')}`)
+    fetch(`/api/prompts/content?path=${encodeURIComponent(path.replace('.txt', '.approved'))}`)
         .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
         .then(data => {
             const badge = document.getElementById("prompt-status-badge");
@@ -269,7 +253,7 @@ function updateBadge(path) {
                 badge.textContent = "✓ 已批准";
                 badge.className = "badge approved";
             } else {
-                badge.textContent = "未测试";
+                badge.textContent = "未审批";
                 badge.className = "badge";
             }
         })
@@ -278,7 +262,7 @@ function updateBadge(path) {
 
 function savePrompt() {
     const content = document.getElementById("prompt-editor").value;
-    if (!currentPromptPath) { alert("没有选中的 prompt 文件"); return; }
+    if (!currentPromptPath) { alert("请先选择一个 prompt 文件"); return; }
     fetch("/api/prompts/content", {
         method: "PUT",
         headers: {"Content-Type": "application/json"},
@@ -298,81 +282,52 @@ function resetPrompt() {
     document.getElementById("prompt-editor").value = originalPromptContent;
 }
 
-function browseVideoFile() {
-    const path = prompt("输入视频文件的完整路径:");
-    if (path) document.getElementById("video-file").value = path;
-}
-
-function browseAttachFile() {
-    const path = prompt("输入文档的完整路径:");
+function browseFile() {
+    const path = prompt("输入文件的完整路径:");
     if (path) document.getElementById("attach-file").value = path;
 }
 
-function autoDetectAttachFile() {
-    const phase = document.getElementById("phase-select").value;
-    const fileName = phase === "plan" ? "discussions.md" : "descriptions.md";
-
-    fetch("/api/projects")
-        .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
-        .then(projects => {
-            const found = [];
-            const checks = projects.map(p =>
-                fetch(`/api/projects/${p.name}/file?path=responses/${fileName}`)
-                    .then(r => r.ok ? found.push(p.name) : null)
-            );
-            return Promise.all(checks).then(() => found);
-        })
-        .then(names => {
-            if (names.length === 0) {
-                alert(`没有找到 ${fileName}，请手动输入路径`);
-                return;
-            }
-            document.getElementById("attach-file").value = `projects/${names[0]}/responses/${fileName}`;
-        })
-        .catch(() => alert("自动检测失败，请手动输入"));
-}
-
 function sendTest() {
-    // 先自动保存当前内容到文件
     const editor = document.getElementById("prompt-editor");
     const promptText = editor.value;
+    if (!promptText.trim()) { alert("prompt 内容为空"); return; }
+
+    // 先自动保存
     if (currentPromptPath) {
         fetch("/api/prompts/content", {
             method: "PUT",
             headers: {"Content-Type": "application/json"},
             body: JSON.stringify({path: currentPromptPath, content: promptText}),
-        }).catch(() => {}); // 静默保存，不影响测试
+        }).catch(() => {});
     }
+
     const responseArea = document.getElementById("response-area");
-    const videoPath = document.getElementById("video-file").value.trim();
-    const attachVideo = document.getElementById("attach-video").checked;
     const attachPath = document.getElementById("attach-file").value.trim();
-    const attachFileCb = document.getElementById("attach-file-cb").checked;
-    responseArea.textContent = "发送中...";
+    const attachCb = document.getElementById("attach-cb").checked;
 
-    // 确定 session_id
-    let sessionId = "planner";
-    const phase = document.getElementById("phase-select").value;
-    if (phase === "discuss") {
-        const role = document.getElementById("role-select").value;
-        if (role) {
-            const roleMap = {
-                "roles/director": "director",
-                "roles/audience": "audience",
-                "roles/vfx": "vfx",
-                "roles/special": "special",
-            };
-            sessionId = roleMap[role] || "planner";
-        }
+    responseArea.textContent = "⏳ 发送中...";
+
+    const fileName = currentPromptPath ? currentPromptPath.split("/").pop() : "";
+    const info = PROMPT_API_MAP[fileName] || {api: "gemini", file_support: false};
+
+    // 收集文件
+    const files = [];
+    if (attachPath && attachCb && info.file_support) {
+        files.push(attachPath);
     }
 
-    // 收集所有文件
-    const files = [];
-    if (videoPath && attachVideo) files.push(videoPath);
-    if (attachPath && attachFileCb) files.push(attachPath);
+    // system_prompt：只有 DeepSeek 的 plan/fixer 才有
+    let systemPrompt = "";
+    if (info.api === "deepseek") {
+        // plan_deepseek.txt 整体作为 system_prompt
+        systemPrompt = promptText;
+    }
 
-    // 构造请求体
-    const body = {prompt: promptText, session_id: sessionId};
+    const body = {
+        prompt: info.api === "gemini" ? promptText : (systemPrompt ? "请根据上述要求生成方案" : promptText),
+        system_prompt: systemPrompt,
+        model: info.api === "gemini" ? "gemini-3-flash" : "deepseek/deepseek-v3",
+    };
     if (files.length > 0) body.files = files;
 
     fetch("/api/prompts/test", {
@@ -387,7 +342,12 @@ function sendTest() {
         } else if (data.error) {
             responseArea.textContent = "❌ 错误: " + data.error;
         }
-        loadHistory();
+        // 显示 conversation_id
+        if (data.conversation_id) {
+            const cidEl = document.getElementById("conv-id-display");
+            cidEl.textContent = "会话: " + data.conversation_id.substring(0, 20) + "...";
+            cidEl.style.display = "inline";
+        }
     })
     .catch(e => {
         responseArea.textContent = "❌ 请求失败: " + e;
@@ -405,45 +365,31 @@ function approvePrompt() {
     .then(data => {
         if (data.status === "approved") {
             updateBadge(currentPromptPath);
-            loadHistory();
+            showToast("✓ 已批准");
         }
     });
 }
 
-function loadHistory() {
-    fetch("/api/prompts")
-        .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
-        .then(files => {
-            const tbody = document.querySelector("#history-table tbody");
-            tbody.innerHTML = "";
-            files.forEach(f => {
-                const tr = document.createElement("tr");
-                tr.innerHTML = `
-                    <td>-</td>
-                    <td>${f.label}</td>
-                    <td>${f.path.endsWith('.approved') ? '✓ 已批准' : '待测试'}</td>
-                `;
-                tr.style.cursor = "pointer";
-                tr.onclick = () => {
-                    document.getElementById("phase-select").value = f.path.split("/")[0];
-                    onPhaseChange();
-                    currentPromptPath = f.path;
-                    fetch(`/api/prompts/content?path=${encodeURIComponent(f.path)}`)
-                        .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
-                        .then(d => {
-                            if (d.content) document.getElementById("prompt-editor").value = d.content;
-                        });
-                };
-                tbody.appendChild(tr);
-            });
-        });
-}
-
-// 页面加载时初始化
+// 页面加载时初始化 Prompt Lab
 document.addEventListener("DOMContentLoaded", function() {
-    if (document.getElementById("phase-select")) {
-        loadPrompt();
-        loadHistory();
+    if (document.getElementById("prompt-select")) {
+        // 加载 prompt 文件列表
+        fetch("/api/prompts")
+            .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
+            .then(files => {
+                const sel = document.getElementById("prompt-select");
+                sel.innerHTML = '<option value="">— 请选择 —</option>';
+                files.forEach(f => {
+                    const opt = document.createElement("option");
+                    opt.value = f.path;
+                    // 移除 .txt 后缀显示更干净
+                    const displayName = f.path.replace('.txt', '');
+                    const info = PROMPT_API_MAP[f.path.split("/").pop()] || {};
+                    const tag = info.api === "gemini" ? "🔵" : "🟠";
+                    opt.textContent = `${tag} ${displayName}`;
+                    sel.appendChild(opt);
+                });
+            });
     }
     if (document.getElementById("project-list")) {
         loadProjects();

@@ -3,6 +3,7 @@
 import csv
 import json
 import subprocess
+import time
 from pathlib import Path
 
 
@@ -70,8 +71,12 @@ def scene_detect(input_path: str, output_dir: str, threshold: float = 27.0,
 
 
 def create_chunks(input_path: str, output_dir: str, scenes: dict,
-                  chunk_min_sec: int = 180, chunk_max_sec: int = 300) -> tuple:
+                  chunk_min_sec: int = 180, chunk_max_sec: int = 300,
+                  start_index: int = 1) -> tuple:
     """将场景合并为 3-5 分钟的块，从视频切出块文件
+
+    使用 -copyts 保留原始时间戳，确保切片的 PTS 与源视频对齐。
+    start_index: 起始序号（支持跨文件全局顺序命名）。
 
     返回: (块路径列表, {块名: {start_sec, end_sec, ...}})
     """
@@ -131,18 +136,23 @@ def create_chunks(input_path: str, output_dir: str, scenes: dict,
         })
         group_start = group_end
 
-    # 切出块文件
+    # 切出块文件（修正时间戳对齐）
     chunk_paths = []
     chunk_times = {}
-    for i, info in enumerate(chunk_info, 1):
-        name = f"scene_{i:03d}"
+    for idx, info in enumerate(chunk_info):
+        name = f"scene_{start_index + idx:03d}"
         out_path = str(output_dir / f"{name}.mp4")
 
+        # 使用 -copyts 保留源文件时间戳，确保 PTS 与源视频对齐
+        # -ss 放在 -i 前（快速 seek），-to 为源文件绝对时间戳
         cmd = [
-            "ffmpeg", "-i", input_path,
+            "ffmpeg",
             "-ss", str(info["start_sec"]),
+            "-i", input_path,
             "-to", str(info["end_sec"]),
             "-c", "copy",
+            "-copyts",
+            "-avoid_negative_ts", "make_zero",
             "-y", out_path,
         ]
         result = subprocess.run(cmd, capture_output=True, text=True)
@@ -151,7 +161,7 @@ def create_chunks(input_path: str, output_dir: str, scenes: dict,
 
         chunk_paths.append(out_path)
         chunk_times[name] = info
-        print(f"    [{name}] {info['start_tc']} → {info['end_tc']}  ({info['duration']}s)")
+        print(f"    [{name}] {info['start_tc']} → {info['end_tc']}  ({info['duration']}s) [时间戳对齐]")
 
     return chunk_paths, chunk_times
 
@@ -195,18 +205,26 @@ def download_m3u8(url: str, output_dir: str, progress_cb: callable = None) -> st
         "ffmpeg", "-i", url,
         "-c", "copy",
         "-bsf:a", "aac_adtstoasc",
+        "-stats",  # 强制输出进度信息
         "-y", output_path,
     ]
     # 用 Popen 实时读取进度
     import subprocess as _sp
     proc = _sp.Popen(cmd, stdout=_sp.PIPE, stderr=_sp.STDOUT, text=True, bufsize=1)
     last_progress = ""
+    last_heartbeat = time.time()
     for line in proc.stdout or []:
         line = line.strip()
-        if line and ("frame=" in line or "error" in line.lower() or "Input" in line or "Duration" in line):
-            # 只显示有意义的行，不刷屏
-            cb(f"  {line[:120]}")
+        # 显示所有含进度/时间/错误的信息
+        if line and ("frame=" in line or "time=" in line or "error" in line.lower()
+                     or "Input" in line or "Duration" in line
+                     or "speed=" in line or "bitrate=" in line):
+            cb(f"  {line[:160]}")
             last_progress = line
+        # 长时间无输出时，发送心跳
+        if time.time() - last_heartbeat > 10:
+            cb(f"  ⏳ 下载中 ...（{int(time.time() - last_heartbeat)}s 无进度）")
+            last_heartbeat = time.time()
     proc.wait()
 
     if proc.returncode != 0:
