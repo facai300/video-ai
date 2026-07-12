@@ -1,4 +1,4 @@
-"""阶段6: 执行 — 剪辑师 Gemini 生成命令 → 执行 → 出错送修复 DeepSeek"""
+"""阶段6: 执行 — 剪辑方案文件发给剪辑师 Gemini → 执行 → 出错送修复 DeepSeek"""
 
 import json
 import os
@@ -45,11 +45,19 @@ def run(project: dict, config: dict) -> dict:
     tmp_dir.mkdir(parents=True, exist_ok=True)
 
     outputs = project.get("outputs", [])
+    exec_cwd = str(video_dir)
 
     editor_prompt = Path("prompts/editor_prompt.txt").read_text(encoding="utf-8")
     fixer_prompt = Path("prompts/fixer_prompt.txt").read_text(encoding="utf-8")
 
-    exec_cwd = str(video_dir)
+    # 附件：剪辑方案 + 解说文案（音轨由剪辑命令生成）
+    clip_scheme_file = project.get("clip_scheme_file")
+    narration_file = project.get("narration_file")
+    attach_files = []
+    if clip_scheme_file and Path(clip_scheme_file).exists():
+        attach_files.append(clip_scheme_file)
+    if narration_file and Path(narration_file).exists():
+        attach_files.append(narration_file)
 
     for i, plan in enumerate(plans):
         from phases.plan import plan_content_name, plan_to_text
@@ -61,14 +69,13 @@ def run(project: dict, config: dict) -> dict:
             print(f"  [跳过] {content_name} 已执行")
             continue
 
-        if not plan_text:
+        if not plan_text and not clip_scheme_file:
             print(f"  [跳过] {content_name} 无内容")
             continue
 
         # ====== 1. 发送方案到剪辑师 Gemini 生成命令行 ======
         print(f"\n  [生成命令] {content_name} ...")
 
-        # 传入源视频信息和片段时间码（命令直接操作源视频，不是切片）
         originals = project.get("originals", [])
         source_info = "\n".join(f"    {i+1}. {o}" for i, o in enumerate(originals))
         segment_times = project.get("segment_times", {})
@@ -79,9 +86,11 @@ def run(project: dict, config: dict) -> dict:
 
         user_message = (
             f"{editor_prompt}\n\n"
-            f"剪辑方案：\n{plan_text}\n\n"
+            f"剪辑方案见附件文件。\n\n"
             f"源视频：\n{source_info}\n\n"
             f"片段时间（以源视频为准）：\n{times_text}\n\n"
+            f"解说文案见附件，需要根据文案内容生成旁白音轨并接入视频。"
+            f"命令中需包含用 edge-tts 或 ffmpeg 生成语音的步骤。\n\n"
             f"中间产物放临时目录：{tmp_dir}"
         )
         save_prompt(project, f"editor_{i+1}", user_message)
@@ -89,6 +98,7 @@ def run(project: dict, config: dict) -> dict:
         command_response = gemini_send(
             user_message,
             "planner", project, config,
+            files=attach_files if attach_files else None,
         )
         save_response(project, f"editor_{i+1}", {"response": command_response})
 
@@ -275,20 +285,29 @@ def _fix_with_deepseek(fixer_template: str, content_name: str, command: str,
 def _extract_command(response: str) -> str:
     """从 AI 响应中提取可执行命令"""
     text = response.strip()
-    if text.startswith("```"):
-        first_nl = text.find("\n")
-        if first_nl != -1:
-            text = text[first_nl + 1:]
-    if text.endswith("```"):
-        text = text[:-3].rstrip()
-    text = text.strip()
+
+    # 查找 JSON 代码块（可能在文字说明后面）
+    import re
+    json_match = re.search(r'```(?:json|JSON)?\s*\n?([\s\S]*?)\n?```', text)
+    if json_match:
+        text = json_match.group(1).strip()
+
+    # 尝试解析 JSON
     try:
         data = json.loads(text)
         if isinstance(data, dict):
             if "plan" in data:
                 return data["plan"]
             if "plans" in data and isinstance(data["plans"], list) and len(data["plans"]) > 0:
-                return data["plans"][0].get("plan", text)
+                # 合并所有方案的命令，用 && 连接
+                commands = []
+                for p in data["plans"]:
+                    cmd = p.get("plan", "").strip()
+                    if cmd:
+                        commands.append(cmd)
+                if commands:
+                    return " && ".join(commands)
     except json.JSONDecodeError:
         pass
+
     return text

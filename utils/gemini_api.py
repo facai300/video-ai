@@ -1,14 +1,12 @@
-"""Gemini API 客户端 — OpenAI 兼容格式 (POST /v1/chat/completions)"""
+"""Gemini API 客户端 — 用 /gemini-chat 端点（文件路径直传，稳定可靠）"""
 
-import base64
-import mimetypes
 import time
 from pathlib import Path
 
 import requests
 
+
 BASE_URL = "http://localhost:6969"
-DEFAULT_MODEL = "gemini-3-flash"
 REQUEST_INTERVAL = 1.0
 _last_request_time = 0.0
 
@@ -24,63 +22,61 @@ def _rate_limit():
 def chat(message: str, conversation_id: str | None = None,
          files: list[str] | None = None,
          system_prompt: str | None = None,
-         model: str = DEFAULT_MODEL) -> dict:
-    """发送消息到 Gemini (OpenAI 兼容格式 POST /v1/chat/completions)"""
+         model: str = "gemini-3-flash") -> dict:
+    """发送消息到 Gemini（/gemini-chat 端点，文件路径直传）
+
+    Args:
+        message: 文本消息
+        conversation_id: 续对话时传入，首次留空
+        files: 文件路径列表（直接传路径，无需 base64）
+        system_prompt: 系统提示词
+        model: 模型名
+
+    Returns:
+        {"text": ..., "conversation_id": ...}
+    """
     _rate_limit()
 
-    messages = []
-    if system_prompt:
-        messages.append({"role": "system", "content": system_prompt})
+    full_message = f"{system_prompt}\n\n{message}" if system_prompt else message
 
+    payload = {"model": model, "message": full_message}
     if files:
-        content_parts = [{"type": "text", "text": message}]
-        for f in files:
-            path = Path(f)
-            with open(path, "rb") as fh:
-                b64 = base64.b64encode(fh.read()).decode("utf-8")
-            mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-            content_parts.append({
-                "type": "file",
-                "file": {"filename": path.name, "file_data": f"data:{mime};base64,{b64}"},
-            })
-        messages.append({"role": "user", "content": content_parts})
-    else:
-        messages.append({"role": "user", "content": message})
-
-    payload = {"model": model, "messages": messages}
+        payload["files"] = [str(Path(f).resolve()) for f in files]
     if conversation_id:
         payload["conversation_id"] = conversation_id
 
+    t0 = time.time()
     try:
-        resp = requests.post(f"{BASE_URL}/v1/chat/completions", json=payload, timeout=600)
+        resp = requests.post(f"{BASE_URL}/gemini-chat", json=payload, timeout=600)
+        elapsed = time.time() - t0
         resp.raise_for_status()
         data = resp.json()
-        text = ""
-        if "choices" in data and len(data["choices"]) > 0:
-            choice = data["choices"][0]
-            if "message" in choice and "content" in choice["message"]:
-                text = choice["message"]["content"] or ""
-        new_cid = data.get("conversation_id") or conversation_id
+        text = data.get("response") or data.get("text") or data.get("message") or str(data)
+        new_cid = data.get("conversation_id") or conversation_id or "planner"
+
+
         return {"text": text, "conversation_id": new_cid}
     except requests.exceptions.HTTPError as e:
+        elapsed = time.time() - t0
         detail = ""
         if e.response is not None:
             try:
                 detail = e.response.text[:500]
             except Exception:
                 pass
-        raise RuntimeError(f"Gemini API 返回 {e.response.status_code}: {detail}") from e
+        raise RuntimeError(f"Gemini 返回 {e.response.status_code}: {detail}") from e
     except requests.exceptions.ConnectionError as e:
-        raise RuntimeError(f"无法连接 Gemini API ({BASE_URL})") from e
+        elapsed = time.time() - t0
+        raise RuntimeError(f"无法连接 Gemini ({BASE_URL})") from e
     except requests.exceptions.Timeout:
-        raise RuntimeError("Gemini API 请求超时")
+        elapsed = time.time() - t0
+        raise RuntimeError("Gemini 请求超时")
 
 
 def chat_raw(message: str, conversation_id: str | None = None,
              files: list[str] | None = None,
              system_prompt: str | None = None,
-             model: str = DEFAULT_MODEL) -> str:
-    """发送消息并直接返回文本内容"""
+             model: str = "gemini-3-flash") -> str:
     result = chat(message, conversation_id, files, system_prompt, model)
     return result.get("text", "")
 
@@ -93,7 +89,7 @@ def send_with_tracking(message: str, conv_key: str,
     conversations = project.setdefault("conversations", {})
     conv_state = conversations.setdefault(conv_key, {})
     cid = conv_state.get("conversation_id")
-    model = config.get("gemini_api", {}).get("model", DEFAULT_MODEL)
+    model = config.get("gemini_api", {}).get("model", "gemini-3-flash")
 
     result = chat(message, conversation_id=cid, files=files,
                   system_prompt=system_prompt, model=model)

@@ -1,4 +1,4 @@
-"""阶段5: 验证 — 将方案发给描述角色 Gemini，判断是否符合视频事实"""
+"""阶段5: 验证 — 剪辑方案文件发给描述角色 Gemini，判断是否符合视频事实"""
 
 from pathlib import Path
 
@@ -9,12 +9,13 @@ from utils.project import save_project, save_prompt, save_response
 
 def run(project: dict, config: dict) -> dict:
     """执行验证阶段"""
-    plans = project.get("plans", [])
-    if not plans:
-        raise RuntimeError("没有方案，请先运行方案阶段")
+    clip_file = project.get("clip_scheme_file")
+    if not clip_file or not Path(clip_file).exists():
+        raise RuntimeError("没有剪辑方案文件，请先运行方案阶段")
 
     validate_count = project.get("validate_count", 0)
     max_retries = 3
+    video_dir = Path(project["video_dir"])
 
     if validate_count >= max_retries:
         print(f"  [跳过] 已验证 {validate_count} 次，直接进入执行阶段")
@@ -28,23 +29,22 @@ def run(project: dict, config: dict) -> dict:
         save_project(project)
         return project
 
+    if Path(clip_file).stat().st_size == 0:
+        print("  ⚠ 方案文件为空，跳过验证直接进入执行阶段")
+        project["validated"] = True
+        project["current_phase"] = "execute"
+        save_project(project)
+        return project
+
     validate_prompt = Path("prompts/validate_prompt.txt").read_text(encoding="utf-8")
 
-    segments = project.get("segments", [])
-    first_segment = segments[0] if segments else None
-
-    # 将方案 dict 转为纯文本
-    from phases.plan import plan_to_text
-    plan_text = plan_to_text(plans[0]) if plans else ""
-
-    print("  [验证] 发送方案到描述角色 Gemini 审核 ...")
-
-    user_message = f"{validate_prompt}\n\n剪辑方案：\n{plan_text}"
-    save_prompt(project, f"validate_round_{validate_count+1}", user_message)
+    print(f"  [验证] 发送剪辑方案文件到描述角色 Gemini 审核 ...")
+    save_prompt(project, f"validate_round_{validate_count+1}", validate_prompt)
 
     response = gemini_send(
-        user_message,
+        validate_prompt,
         "planner", project, config,
+        files=[clip_file],
     )
     save_response(project, f"validate_round_{validate_count+1}", {"response": response})
 
@@ -61,26 +61,37 @@ def run(project: dict, config: dict) -> dict:
         print(f"    理由: {response[:200]}")
 
         print(f"  [重做] 发送反馈到运营 DeepSeek 重新制定方案 ...")
+        old_scheme = Path(clip_file).read_text(encoding="utf-8")
         redo_message = (
             f"你之前制定的剪辑方案被审核为不符合视频实际内容。\n\n"
-            f"原方案：\n{plan_text}\n\n"
+            f"原方案：\n{old_scheme}\n\n"
             f"审核反馈：\n{response}\n\n"
             f"请根据反馈重新制定一个更符合视频实际内容的方案。"
         )
         save_prompt(project, f"plan_redo_{validate_count+1}", redo_message)
 
-        new_response = ds_send(
-            redo_message,
-            "operations", project, config,
-        )
+        new_response = ds_send(redo_message, "operations", project, config)
         save_response(project, f"plan_redo_{validate_count+1}", {"response": new_response})
 
+        if not new_response.strip():
+            print("  ⚠ DeepSeek 返回空，保留原方案继续尝试")
+            project["validate_count"] = validate_count + 1
+            project["current_phase"] = "validate"
+            save_project(project)
+            print(f"  → 回到验证阶段（第 {validate_count + 2} 轮）")
+            return project
+
+        new_round = validate_count + 2
+        new_clip_file = video_dir / "descriptions" / f"clip_scheme_redo_{new_round}.txt"
+        new_clip_file.write_text(new_response, encoding="utf-8")
+        project["clip_scheme_file"] = str(new_clip_file)
+        project["clip_scheme_round"] = new_round
+
         from phases.plan import _parse_plans
-        new_plans = _parse_plans(new_response)
-        project["plans"] = new_plans
+        project["plans"] = _parse_plans(new_response)
         project["validate_count"] = validate_count + 1
         project["current_phase"] = "validate"
         save_project(project)
-        print(f"  → 回到验证阶段重新审核（第 {validate_count + 2} 次）")
+        print(f"  → 回到验证阶段重新审核（第 {new_round} 轮）")
 
     return project

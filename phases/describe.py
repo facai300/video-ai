@@ -8,7 +8,6 @@ from utils.project import save_project, save_prompt, save_response
 
 def run(project: dict, config: dict) -> dict:
     """执行描述阶段"""
-    # 重置 planner 会话，确保每次任务从新会话开始
     conversations = project.setdefault("conversations", {})
     if "planner" in conversations:
         del conversations["planner"]
@@ -72,7 +71,6 @@ def run(project: dict, config: dict) -> dict:
                 continue
 
         print(f"  [描述] {seg_name} ...")
-        # 替换视频名称变量，无需再上传视频（会话中已有）
         prompt_with_name = desc_prompt.replace("{video_name}", seg_name)
         save_prompt(project, f"describe_desc_{seg_name}", prompt_with_name)
 
@@ -99,7 +97,7 @@ def run(project: dict, config: dict) -> dict:
         save_project(project)
 
     project["descriptions_file"] = str(desc_summary)
-    project["current_phase"] = "plan"
+    project["current_phase"] = "narrate"
     save_project(project)
     print(f"\n  ✓ 描述完成: {len(described)} 个片段 → {desc_dir}/")
     return project

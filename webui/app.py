@@ -205,7 +205,9 @@ def _run_pipeline_bg(raw_input: str, start_phase: str, config: dict, log_queue: 
             project = create_project(video_dir)
 
         start_idx = PHASE_ORDER.index(start_phase)
-        for phase in PHASE_ORDER[start_idx:]:
+        idx = start_idx
+        while idx < len(PHASE_ORDER):
+            phase = PHASE_ORDER[idx]
             if pipeline_status["stopped"]:
                 log("⏹ 用户停止")
                 break
@@ -213,6 +215,7 @@ def _run_pipeline_bg(raw_input: str, start_phase: str, config: dict, log_queue: 
             current = project.get("current_phase", "compress")
             if phase != current and PHASE_ORDER.index(phase) < PHASE_ORDER.index(current):
                 log(f"  [跳过] {phase} 已完成")
+                idx += 1
                 continue
 
             log(f"\n{'=' * 40}")
@@ -223,10 +226,12 @@ def _run_pipeline_bg(raw_input: str, start_phase: str, config: dict, log_queue: 
             module = import_phase(phase)
             project = module.run(project, config)
 
-            # validate 迭代循环（validate → plan → validate）
+            # validate 迭代：不前移，重新执行 validate
             if phase == "validate" and project.get("current_phase") == "validate":
                 log(f"\n  ↻ 验证迭代")
                 continue
+
+            idx += 1
 
         status = project.get("current_phase", "unknown")
         if status == "done":

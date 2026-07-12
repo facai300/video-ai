@@ -170,7 +170,7 @@ function updatePhaseDots(msg) {
     }
 }
 
-const PHASE_ORDER = ["compress", "slice", "describe", "plan", "validate", "execute"];
+const PHASE_ORDER = ["compress", "slice", "describe", "narrate", "plan", "validate", "execute"];
 
 function clearLog() {
     const logArea = document.getElementById("log-area");

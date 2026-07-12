@@ -1,4 +1,4 @@
-"""阶段4: 方案 — 发送描述文档给运营 DeepSeek，生成剪辑方案"""
+"""阶段5: 方案 — 描述文档+解说词 → 运营 DeepSeek，生成剪辑方案文件"""
 
 import json
 from pathlib import Path
@@ -24,10 +24,8 @@ def run(project: dict, config: dict) -> dict:
         print(f"  [跳过] 已有 {len(project['plans'])} 个方案")
         return project
 
-    # 读取 DeepSeek 提示词模板（作为 system prompt）
     plan_prompt = Path("prompts/plan_deepseek.txt").read_text(encoding="utf-8")
 
-    # 追加时间信息
     segment_times = project.get("segment_times", {})
     if segment_times:
         times_text = "\n".join(
@@ -36,27 +34,39 @@ def run(project: dict, config: dict) -> dict:
         )
         plan_prompt += f"\n\n片段时间信息：\n{times_text}"
 
-    # 读取描述文件内容作为用户消息
     desc_content = Path(desc_file).read_text(encoding="utf-8")
-    user_message = f"以下是视频描述文档，请根据此制定剪辑方案：\n\n{desc_content}"
+
+    # 收集附件文件
+    attach_files = [desc_file]
+    narration_file = project.get("narration_file")
+    if narration_file and Path(narration_file).exists():
+        attach_files.append(narration_file)
+
+    user_message = "请根据附件中的视频描述文档和解说词，制定剪辑方案。"
 
     save_prompt(project, "plan_deepseek", user_message)
 
-    print("  [方案] 发送描述文档到运营 DeepSeek ...")
+    print("  [方案] 发送描述文档和解说词给运营 DeepSeek ...")
     response = ds_send(
         user_message,
-        "operations",
-        project, config,
+        "operations", project, config,
+        files=attach_files,
         system_prompt=plan_prompt,
     )
     save_response(project, "plan_deepseek", {"response": response})
+
+    # 保存剪辑方案到文件
+    clip_scheme_file = video_dir / "descriptions" / "clip_scheme.txt"
+    clip_scheme_file.write_text(response, encoding="utf-8")
+    project["clip_scheme_file"] = str(clip_scheme_file)
+    project["clip_scheme_round"] = 1
 
     plans = _parse_plans(response)
     project["plans"] = plans
     project["current_phase"] = "validate"
     save_project(project)
 
-    print(f"  ✓ 方案完成: 运营 DeepSeek 输出 {len(plans)} 个方案")
+    print(f"  ✓ 方案完成: → {clip_scheme_file.name}")
     return project
 
 
