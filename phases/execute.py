@@ -114,6 +114,36 @@ def run(project: dict, config: dict) -> dict:
 
         print(f"    命令: {command[:160]}...")
 
+
+        # ====== 自动发送修复师检查 ======
+        print(f"    [自动修复] 发送到修复 DeepSeek 检查命令...")
+        fixer_check_msg = fixer_prompt.replace("{error}", "请检查以下命令是否有语法或路径错误").replace("{command}", command)
+        save_prompt(project, f"auto_fix_{i+1}", fixer_check_msg)
+        fixer_response = ds_send(fixer_check_msg, "fixer", project, config)
+        save_response(project, f"auto_fix_{i+1}", {"response": fixer_response})
+        fixer_fixed = _extract_command(fixer_response)
+        if fixer_fixed and fixer_fixed != command:
+            command = fixer_fixed
+            print(f"    ✓ 修复师已优化命令")
+        else:
+            print(f"    ⚠ 修复师无改动")
+
+        # ====== 用户审核命令（文件信号） ======
+        from utils.pipeline_state import save_pending_command, wait_for_decision
+        save_pending_command(video_dir, command, content_name, i,
+                             str(clip_scheme_file) if clip_scheme_file else "")
+        print(f"    ⏳ 等待用户审核命令（见 Web UI）...")
+        approved, approved_cmd = wait_for_decision(str(video_dir))
+        if approved and approved_cmd:
+            command = approved_cmd
+            print(f"    ✓ 用户已批准命令")
+        else:
+            print(f"    ↻ 用户驳回命令，发送到修复 DeepSeek ...")
+            command = _fix_with_deepseek(fixer_prompt, content_name, command, "用户驳回",
+                                         project, config, f"editor_retry_{i+1}")
+            print(f"    ✓ 修复后命令: {command[:160]}...")
+
+
         _append_command_log(project, {
             "type": "command_generated",
             "content": content_name,
@@ -130,8 +160,15 @@ def run(project: dict, config: dict) -> dict:
         for attempt in range(max_retries):
             t0 = time.time()
             try:
+                # 写入临时脚本执行，避免 shell 特殊字符问题
+                script_path = os.path.join(tmp_dir, f"run_cmd_{i}_{attempt}.sh")
+                os.makedirs(os.path.dirname(script_path), exist_ok=True)
+                with open(script_path, "w") as sh:
+                    sh.write("#!/bin/bash\nset -e\n")
+                    sh.write(command)
+                os.chmod(script_path, 0o755)
                 proc = subprocess.Popen(
-                    command, shell=True, cwd=exec_cwd,
+                    ["/bin/bash", script_path], cwd=exec_cwd,
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 )
                 output_buf = []
@@ -184,6 +221,17 @@ def run(project: dict, config: dict) -> dict:
                 if attempt < max_retries - 1:
                     command = _fix_with_deepseek(fixer_prompt, content_name, command, last_error,
                                                   project, config, f"execute_retry_{i+1}_attempt_{attempt+1}")
+                    # 修复后的命令也交给用户审核
+                    from utils.pipeline_state import save_pending_command, wait_for_decision
+                    save_pending_command(video_dir, command, content_name + "(修复)", i,
+                                         str(clip_scheme_file) if clip_scheme_file else "")
+                    print(f"    ⏳ 等待用户审核修复后的命令...")
+                    approved, approved_cmd = wait_for_decision(str(video_dir))
+                    if approved and approved_cmd:
+                        command = approved_cmd
+                        print(f"    ✓ 用户已批准修复命令")
+                    else:
+                        print(f"    ↻ 用户驳回修复命令，继续尝试")
                     continue
                 break
 
@@ -199,6 +247,9 @@ def run(project: dict, config: dict) -> dict:
                     for pattern in ("*.mp4",):
                         for f in sorted(video_dir.glob(pattern)):
                             if f.parent.resolve() == output_dir.resolve():
+                                continue
+                            # 排除原视频
+                            if str(f) in project.get("originals", []):
                                 continue
                             dst = output_dir / f.name
                             shutil.move(str(f), str(dst))
@@ -288,7 +339,7 @@ def _extract_command(response: str) -> str:
 
     # 查找 JSON 代码块（可能在文字说明后面）
     import re
-    json_match = re.search(r'```(?:json|JSON)?\s*\n?([\s\S]*?)\n?```', text)
+    json_match = re.search(r'```(?:\w*)\s*\n?([\s\S]*?)\n?```', text)
     if json_match:
         text = json_match.group(1).strip()
 

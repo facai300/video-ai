@@ -63,7 +63,7 @@ def run(project: dict, config: dict) -> dict:
 
     plans = _parse_plans(response)
     project["plans"] = plans
-    project["current_phase"] = "validate"
+    project["current_phase"] = "narrate"
     save_project(project)
 
     print(f"  ✓ 方案完成: → {clip_scheme_file.name}")

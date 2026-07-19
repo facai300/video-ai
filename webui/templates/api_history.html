@@ -1,0 +1,99 @@
+{% extends "base.html" %}
+{% block title %}API 历史{% endblock %}
+{% block head %}
+<style>
+  .history-card { background: var(--card-bg,#1a1a2e); border-radius: 8px; padding: 16px; margin-bottom: 20px; }
+  .entry { background: rgba(0,0,0,0.3); border-radius: 6px; margin-bottom: 8px; padding: 10px 14px; cursor: pointer; }
+  .entry:hover { background: rgba(255,255,255,0.08); }
+  .entry .label { font-weight: 600; font-size: 14px; }
+  .entry .meta { font-size: 11px; color: #888; margin-top: 2px; }
+  .content-box { background: #0a0a1a; border-radius: 4px; padding: 12px; margin-top: 8px; font-family: monospace; font-size: 12px; white-space: pre-wrap; word-break: break-all; display: none; max-height: 500px; overflow-y: auto; }
+  .content-box.open { display: block; }
+  .badge-req { background: #0d47a1; color: #90caf9; padding: 1px 8px; border-radius: 8px; font-size: 10px; }
+  .badge-res { background: #1b5e20; color: #a5d6a7; padding: 1px 8px; border-radius: 8px; font-size: 10px; }
+  .filter-bar { margin-bottom: 16px; display: flex; gap: 8px; flex-wrap: wrap; }
+  .filter-bar input { background: #16213e; border: 1px solid #333; color: #e0e0e0; padding: 6px 12px; border-radius: 4px; font-size: 13px; flex: 1; }
+  .loading { text-align: center; padding: 40px; color: #888; }
+  .empty-state { text-align: center; padding: 60px; color: #666; }
+</style>
+{% endblock %}
+{% block content %}
+<h2>API 请求历史</h2>
+<p style="color:#888;margin-top:4px;">所有 API 请求和响应的完整记录</p>
+
+<div class="filter-bar">
+  <input type="text" id="project-path" placeholder="项目路径（如 /home/erpao/1）" value="/home/erpao/1">
+  <button class="btn btn-primary" onclick="loadHistory()">查询</button>
+</div>
+
+<div id="history-container">
+  <div class="loading">输入项目路径后点击查询</div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+async function loadHistory() {
+  const container = document.getElementById('history-container');
+  const projectPath = document.getElementById('project-path').value.trim();
+  if (!projectPath) { container.innerHTML = '<div class="empty-state">请输入项目路径</div>'; return; }
+
+  const projName = projectPath.split('/').pop();
+  container.innerHTML = '<div class="loading">加载中...</div>';
+
+  try {
+    const resp = await fetch(`/api/projects/${projName}/calls?dir=${encodeURIComponent(projectPath)}`);
+    const calls = await resp.json();
+    if (!calls.length) {
+      container.innerHTML = `<div class="empty-state">暂无 API 记录<br><small>路径: ${projectPath}/prompts/</small></div>`;
+      return;
+    }
+
+    let html = `<div class="history-card"><h3>📁 ${projName}</h3><p style="color:#888;font-size:12px">共 ${calls.length} 条记录</p>`;
+    for (const call of calls) {
+      html += `<div class="entry" onclick="toggleEntry(this)">
+        <div>
+          <span class="label">${call.label}</span>
+          ${call.request_file ? '<span class="badge-req">请求</span>' : ''}
+          ${call.response_file ? '<span class="badge-res">响应</span>' : ''}
+        </div>`;
+
+      if (call.request_file) {
+        html += `<div class="content-box" data-file="${call.request_file}" data-type="request">加载中...</div>`;
+      }
+      if (call.response_file) {
+        html += `<div class="content-box" data-file="${call.response_file}" data-type="response">加载中...</div>`;
+      }
+      html += `</div>`;
+    }
+    html += '</div>';
+    container.innerHTML = html;
+  } catch (e) {
+    container.innerHTML = `<div class="empty-state">加载失败: ${e.message}</div>`;
+  }
+}
+
+async function toggleEntry(el) {
+  const boxes = el.querySelectorAll('.content-box');
+  const projName = document.getElementById('project-path').value.trim().split('/').pop();
+  for (const box of boxes) {
+    const isOpen = box.classList.contains('open');
+    if (!isOpen) {
+      box.classList.add('open');
+      if (box.dataset.loaded) continue;
+      try {
+        const resp = await fetch(`/api/projects/${projName}/call-file?dir=${encodeURIComponent(projectPath)}&path=${encodeURIComponent(box.dataset.file)}`);
+        const data = await resp.json();
+        box.textContent = data.content || '(空)';
+        box.dataset.loaded = '1';
+        // 尝试美化 JSON
+        try { box.textContent = JSON.stringify(JSON.parse(data.content), null, 2); } catch(e) {}
+      } catch(e) {
+        box.textContent = '加载失败: ' + e.message;
+      }
+    } else {
+      box.classList.remove('open');
+    }
+  }
+}
+</script>
+{% endblock %}

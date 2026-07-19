@@ -11,7 +11,6 @@ from pathlib import Path
 import yaml
 from flask import Flask, jsonify, render_template, request, Response, send_from_directory
 
-# 确保项目根在 path 中
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from main import load_config, PHASE_ORDER, import_phase
@@ -19,17 +18,14 @@ from utils.project import create_project, load_project, save_project
 from utils.gemini_api import chat_raw
 from utils.ffmpeg import is_m3u8_url, download_m3u8
 
-# 切换到项目根目录，确保所有相对路径（config.yaml, prompts/ 等）正确
 BASE_DIR = Path(__file__).resolve().parent.parent
 os.chdir(str(BASE_DIR))
 
-# m3u8 下载缓存目录
 M3U8_CACHE = BASE_DIR / "projects" / "_m3u8_cache"
 
 app = Flask(__name__)
 app.config["SECRET_KEY"] = "video-ai-webui"
 
-# 所有 API 错误统一返回 JSON，不返回 HTML
 @app.errorhandler(404)
 def not_found(e):
     return jsonify({"error": "接口不存在"}), 404
@@ -38,8 +34,7 @@ def not_found(e):
 def server_error(e):
     return jsonify({"error": "服务器内部错误"}), 500
 
-# ---- 全局状态 ----
-_LOG_DONE = object()  # 哨兵：标记日志流结束
+_LOG_DONE = object()
 
 pipeline_status = {
     "running": False,
@@ -60,48 +55,41 @@ PROMPTS_DIR = BASE_DIR / "prompts"
 def index():
     return render_template("pipeline.html", phases=PHASE_ORDER)
 
-
 @app.route("/prompt-lab")
 def prompt_lab():
     return render_template("prompt_lab.html")
-
 
 @app.route("/projects")
 def projects_page():
     return render_template("projects.html")
 
-
 @app.route("/outputs")
 def outputs_page():
-    """输出视频查看页面"""
     return render_template("outputs.html")
-
 
 @app.route("/command-logs")
 def command_logs_page():
-    """命令执行日志页面"""
     return render_template("command_logs.html")
+
+@app.route("/api-history")
+def api_history_page():
+    return render_template("api_history.html")
 
 
 # ============ 输入解析 ============
 
 def _resolve_video_input(raw: str, log_func: callable = print) -> str:
-    """将用户输入（本地目录或 m3u8 URL）解析为本地视频目录，通过 log_func 输出进度"""
     if is_m3u8_url(raw):
         import hashlib
         url_hash = hashlib.md5(raw.encode()).hexdigest()[:12]
         cache_dir = M3U8_CACHE / url_hash
         mp4_path = cache_dir / "input.mp4"
-
         if not mp4_path.exists():
             log_func(f"  [m3u8] 检测到流地址，开始下载...")
             download_m3u8(raw, str(cache_dir), progress_cb=log_func)
             log_func(f"  ✓ 下载完成")
         else:
             log_func(f"  [m3u8] 使用缓存: {mp4_path}")
-
-        # 用 hash 做项目名：projects/m3u8_hash/ 下直接放 input.mp4
-        # create_project 会把它复制到 projects/m3u8_hash/original/ 下
         proj_dir = Path("projects") / f"m3u8_{url_hash}"
         proj_dir.mkdir(parents=True, exist_ok=True)
         target = proj_dir / "input.mp4"
@@ -109,7 +97,6 @@ def _resolve_video_input(raw: str, log_func: callable = print) -> str:
             import shutil
             shutil.copy2(str(mp4_path), str(target))
         return str(proj_dir)
-
     return raw.strip()
 
 
@@ -120,10 +107,8 @@ def api_pullen_start():
     data = request.get_json()
     raw_input = data.get("video_dir", "")
     start_phase = data.get("phase", "compress")
-
     if pipeline_status["running"]:
         return jsonify({"error": "已有任务在运行"}), 400
-
     config = load_config()
     log_queue = queue.Queue()
     pipeline_status["running"] = True
@@ -131,7 +116,6 @@ def api_pullen_start():
     pipeline_status["phase"] = "resolve"
     pipeline_status["video_dir"] = raw_input
     pipeline_status["log_queue"] = log_queue
-
     thread = threading.Thread(
         target=_run_pipeline_bg,
         args=(raw_input, start_phase, config, log_queue),
@@ -139,16 +123,13 @@ def api_pullen_start():
     )
     pipeline_status["thread"] = thread
     thread.start()
-
     return jsonify({"status": "started"})
-
 
 @app.route("/api/pipeline/stop", methods=["POST"])
 def api_pipeline_stop():
     pipeline_status["stopped"] = True
     pipeline_status["running"] = False
     return jsonify({"status": "stopped"})
-
 
 @app.route("/api/pipeline/status")
 def api_pipeline_status():
@@ -157,7 +138,6 @@ def api_pipeline_status():
         "phase": pipeline_status["phase"],
         "video_dir": pipeline_status["video_dir"],
     })
-
 
 @app.route("/api/pipeline/logs")
 def api_pipeline_logs():
@@ -174,28 +154,21 @@ def api_pipeline_logs():
                 yield f"data: {json.dumps({'msg': msg})}\n\n"
             except queue.Empty:
                 yield f"data: {json.dumps({'heartbeat': True})}\n\n"
-
     return Response(generate(), mimetype="text/event-stream")
 
 
 def _run_pipeline_bg(raw_input: str, start_phase: str, config: dict, log_queue: queue.Queue):
-    """后台运行 pipeline，日志推入队列"""
     def log(msg: str):
         log_queue.put(msg)
         print(msg)
-
     try:
-        # 第一步：解析输入（m3u8 URL 需要先下载）
         log("  [输入] 解析视频来源...")
         video_dir = _resolve_video_input(raw_input, log_func=log)
         log(f"  [输入] 视频目录: {video_dir}")
-
         if not video_dir or not Path(video_dir).is_dir():
             log(f"❌ 无效的视频目录: {video_dir}")
             return
-
         proj_name = Path(video_dir).name
-        # 项目文件直接在视频目录下（新原地工作模式）
         proj_json = Path(video_dir) / "project.json"
         if proj_json.exists():
             log(f"📂 加载已有项目: {proj_name}")
@@ -203,7 +176,6 @@ def _run_pipeline_bg(raw_input: str, start_phase: str, config: dict, log_queue: 
         else:
             log(f"🆕 创建新项目: {proj_name}")
             project = create_project(video_dir)
-
         start_idx = PHASE_ORDER.index(start_phase)
         idx = start_idx
         while idx < len(PHASE_ORDER):
@@ -211,70 +183,88 @@ def _run_pipeline_bg(raw_input: str, start_phase: str, config: dict, log_queue: 
             if pipeline_status["stopped"]:
                 log("⏹ 用户停止")
                 break
-
             current = project.get("current_phase", "compress")
             if phase != current and PHASE_ORDER.index(phase) < PHASE_ORDER.index(current):
                 log(f"  [跳过] {phase} 已完成")
                 idx += 1
                 continue
-
             log(f"\n{'=' * 40}")
             log(f"  阶段: {phase}")
             log(f"{'=' * 40}")
             pipeline_status["phase"] = phase
-
             module = import_phase(phase)
             project = module.run(project, config)
-
-            # validate 迭代：不前移，重新执行 validate
             if phase == "validate" and project.get("current_phase") == "validate":
                 log(f"\n  ↻ 验证迭代")
                 continue
-
             idx += 1
-
         status = project.get("current_phase", "unknown")
         if status == "done":
             log("\n✅ 流水线全部完成！")
         else:
             log(f"\n流水线状态: {status}")
-
     except Exception as e:
         log(f"\n❌ 运行失败: {e}")
         import traceback
         log(traceback.format_exc())
     finally:
         pipeline_status["running"] = False
-        # 放入哨兵通知 SSE 结束（不设 None，避免竞态）
         try:
             log_queue.put(_LOG_DONE)
         except Exception:
             pass
 
 
+# ============ 待审核命令 API（基于文件） ============
+
+@app.route("/api/pipeline/pending-command")
+def api_pending_command():
+    from utils.pipeline_state import get_pending_command
+    video_dir = request.args.get("dir", "")
+    if not video_dir:
+        return jsonify({"pending": False})
+    pending = get_pending_command(video_dir)
+    if not pending:
+        return jsonify({"pending": False})
+    return jsonify({"pending": True, "command": pending["command"], "content_name": pending["content_name"]})
+
+@app.route("/api/pipeline/approve-command", methods=["POST"])
+def api_approve_command():
+    from utils.pipeline_state import approve_command
+    data = request.get_json()
+    video_dir = data.get("dir", "")
+    approved = data.get("command", "")
+    if not video_dir or not approved:
+        return jsonify({"error": "参数不完整"}), 400
+    approve_command(video_dir, approved)
+    return jsonify({"status": "approved"})
+
+@app.route("/api/pipeline/reject-command", methods=["POST"])
+def api_reject_command():
+    from utils.pipeline_state import reject_command
+    data = request.get_json()
+    video_dir = data.get("dir", "")
+    if not video_dir:
+        return jsonify({"error": "缺少项目路径"}), 400
+    reject_command(video_dir)
+    return jsonify({"status": "rejected"})
+
+
 # ============ Prompt Lab API ============
 
 @app.route("/api/prompts")
 def api_prompts_list():
-    """列出所有 prompt 文件"""
     files = _walk_prompt_files()
     return jsonify(files)
 
-
 def _walk_prompt_files() -> list:
-    """递归扫描 prompts/ 目录"""
     result = []
     base = PROMPTS_DIR
     for f in sorted(base.rglob("*.txt")):
         rel = str(f.relative_to(base))
         label = rel.replace(".txt", "").replace("/", " / ")
-        result.append({
-            "path": rel,
-            "label": label,
-            "full_path": str(f),
-        })
+        result.append({"path": rel, "label": label, "full_path": str(f)})
     return result
-
 
 @app.route("/api/prompts/content", methods=["GET"])
 def api_prompt_content():
@@ -284,7 +274,6 @@ def api_prompt_content():
         return jsonify({"error": "无效路径"}), 400
     content = safe.read_text(encoding="utf-8")
     return jsonify({"path": file_path, "content": content})
-
 
 @app.route("/api/prompts/content", methods=["PUT"])
 def api_prompt_update():
@@ -297,7 +286,6 @@ def api_prompt_update():
     safe.write_text(content, encoding="utf-8")
     return jsonify({"status": "saved"})
 
-
 @app.route("/api/prompts/test", methods=["POST"])
 def api_prompt_test():
     data = request.get_json()
@@ -305,11 +293,8 @@ def api_prompt_test():
     files = data.get("files", [])
     system_prompt = data.get("system_prompt", "")
     model = data.get("model", "gemini-3-flash")
-
     if not prompt_text:
         return jsonify({"error": "prompt 内容为空"}), 400
-
-    # 校验文件路径
     valid_files = []
     for f in files:
         p = Path(f)
@@ -317,40 +302,24 @@ def api_prompt_test():
             valid_files.append(str(p.resolve()))
         else:
             return jsonify({"error": f"文件不存在: {f}"}), 400
-
     try:
         is_deepseek = model.startswith("deepseek/")
         conversation_id = data.get("conversation_id")
-
         if is_deepseek:
             from utils.deepseek_api import chat as ds_chat
-            result = ds_chat(
-                prompt_text,
-                conversation_id=conversation_id,
-                system_prompt=system_prompt or None,
-                model=model,
-            )
+            result = ds_chat(prompt_text, conversation_id=conversation_id,
+                             system_prompt=system_prompt or None, model=model)
         else:
             from utils.gemini_api import chat as gemini_chat
-            result = gemini_chat(
-                prompt_text,
-                conversation_id=conversation_id,
-                files=valid_files or None,
-                system_prompt=system_prompt or None,
-                model=model,
-            )
-
-        return jsonify({
-            "response": result.get("text", ""),
-            "conversation_id": result.get("conversation_id"),
-        })
+            result = gemini_chat(prompt_text, conversation_id=conversation_id,
+                                 files=valid_files or None,
+                                 system_prompt=system_prompt or None, model=model)
+        return jsonify({"response": result.get("text", ""), "conversation_id": result.get("conversation_id")})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
-
 @app.route("/api/prompts/approve", methods=["POST"])
 def api_prompt_approve():
-    """批准固化 prompt — 创建 .approved 标记文件"""
     data = request.get_json()
     file_path = data.get("path", "")
     safe = _safe_prompt_path(file_path)
@@ -360,9 +329,7 @@ def api_prompt_approve():
     marker.write_text(f"approved at {time.strftime('%Y-%m-%d %H:%M:%S')}", encoding="utf-8")
     return jsonify({"status": "approved", "path": file_path})
 
-
 def _safe_prompt_path(relative: str) -> Path | None:
-    """校验 prompt 路径，防止目录穿越"""
     full = (PROMPTS_DIR / relative).resolve()
     if not str(full).startswith(str(PROMPTS_DIR.resolve())):
         return None
@@ -375,24 +342,19 @@ def _safe_prompt_path(relative: str) -> Path | None:
 
 @app.route("/api/projects/check")
 def api_project_check():
-    """通过视频目录路径检查项目状态（支持新旧两种模式）"""
     video_dir = request.args.get("dir", "")
-
-    # 检查 m3u8 URL 情况
     if is_m3u8_url(video_dir):
         import hashlib
         url_hash = hashlib.md5(video_dir.encode()).hexdigest()[:12]
         proj_path = PROJECTS_DIR / f"m3u8_{url_hash}"
     else:
         proj_path = Path(video_dir)
-
     proj_json = proj_path / "project.json"
     if proj_json.exists():
         try:
             proj = load_project(str(proj_path))
             return jsonify({
-                "exists": True,
-                "name": proj_path.name,
+                "exists": True, "name": proj_path.name,
                 "phase": proj.get("current_phase", "unknown"),
                 "segments": len(proj.get("segments", [])),
                 "outputs": len(proj.get("outputs", [])),
@@ -400,7 +362,6 @@ def api_project_check():
         except Exception as e:
             return jsonify({"exists": False, "error": str(e)})
     return jsonify({"exists": False})
-
 
 @app.route("/api/projects")
 def api_projects_list():
@@ -411,43 +372,29 @@ def api_projects_list():
         if d.is_dir() and (d / "project.json").exists():
             try:
                 proj = load_project(d.name)
-                segments_count = len(proj.get("segments", []))
-                outputs_count = len(proj.get("outputs", []))
-                phase = proj.get("current_phase", "unknown")
                 projects.append({
-                    "name": d.name,
-                    "phase": phase,
-                    "segments": segments_count,
-                    "outputs": outputs_count,
+                    "name": d.name, "phase": proj.get("current_phase", "unknown"),
+                    "segments": len(proj.get("segments", [])),
+                    "outputs": len(proj.get("outputs", [])),
                 })
             except Exception:
                 projects.append({"name": d.name, "phase": "error"})
     return jsonify(projects)
 
-
 @app.route("/api/projects/<name>")
 def api_project_detail(name):
-    """返回项目文件树和元数据"""
     proj_dir = PROJECTS_DIR / name
     if not proj_dir.is_dir():
         return jsonify({"error": "项目不存在"}), 404
-
     try:
         project = load_project(name)
-    except Exception as e:
+    except Exception:
         project = {}
-
     tree = _build_file_tree(proj_dir)
-    return jsonify({
-        "name": name,
-        "project": project,
-        "tree": tree,
-    })
-
+    return jsonify({"name": name, "project": project, "tree": tree})
 
 @app.route("/api/projects/<name>/file")
 def api_project_file(name):
-    """读取项目内文件"""
     file_rel = request.args.get("path", "")
     safe = _safe_project_path(name, file_rel)
     if not safe:
@@ -460,11 +407,45 @@ def api_project_file(name):
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
+# ============ API 历史 ============
+
+@app.route("/api/projects/<name>/calls")
+def api_project_calls(name):
+    raw_dir = request.args.get("dir", "")
+    if raw_dir:
+        proj_dir = Path(raw_dir)
+    else:
+        proj_dir = Path("projects") / name
+        if not proj_dir.is_dir():
+            proj_dir = Path(name)
+    prompts_dir = proj_dir / "prompts"
+    if not prompts_dir.is_dir():
+        return jsonify([])
+    calls = {}
+    for f in sorted(prompts_dir.iterdir()):
+        key = f.name.replace("_request.txt", "").replace("_response.json", "")
+        entry = calls.setdefault(key, {"label": key})
+        if f.name.endswith("_request.txt"):
+            entry["request_file"] = str(f)
+        elif f.name.endswith("_response.json"):
+            entry["response_file"] = str(f)
+    return jsonify([v for k, v in sorted(calls.items())])
+
+@app.route("/api/projects/<name>/call-file")
+def api_project_call_file(name):
+    file_path = request.args.get("path", "")
+    p = Path(file_path)
+    if not p.exists():
+        return jsonify({"error": "文件不存在"}), 404
+    try:
+        content = p.read_text(encoding="utf-8")
+        return jsonify({"content": content})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
 
 def _safe_project_path(project_name: str, relative: str) -> Path | None:
-    """校验项目文件路径"""
     proj_dir = (PROJECTS_DIR / project_name).resolve()
-    relative = relative.lstrip("/")  # 防止前导 / 导致路径逃逸
+    relative = relative.lstrip("/")
     full = (proj_dir / relative).resolve()
     if not str(full).startswith(str(proj_dir)):
         return None
@@ -472,9 +453,7 @@ def _safe_project_path(project_name: str, relative: str) -> Path | None:
         return None
     return full
 
-
 def _build_file_tree(dir_path: Path, prefix: str = "") -> list:
-    """递归构建文件树"""
     items = []
     for f in sorted(dir_path.iterdir()):
         if f.name.startswith("."):
@@ -493,10 +472,7 @@ def _build_file_tree(dir_path: Path, prefix: str = "") -> list:
 
 @app.route("/api/outputs")
 def api_outputs_list():
-    """列出所有项目的输出视频"""
     outputs = []
-
-    # 扫描 projects/ 目录（旧项目）
     if PROJECTS_DIR.exists():
         for d in sorted(PROJECTS_DIR.iterdir()):
             if d.is_dir():
@@ -506,22 +482,9 @@ def api_outputs_list():
                     for v in sorted(output_dir.glob("*.mp4")):
                         rel = f"projects/{d.name}/output/{v.name}"
                         size_mb = v.stat().st_size / 1024 / 1024
-                        videos.append({
-                            "name": v.name,
-                            "path": rel,
-                            "url": f"/api/serve-file?path={rel}",
-                            "size_mb": round(size_mb, 1),
-                        })
+                        videos.append({"name": v.name, "path": rel, "url": f"/api/serve-file?path={rel}", "size_mb": round(size_mb, 1)})
                     if videos:
-                        outputs.append({
-                            "project": d.name,
-                            "type": "projects",
-                            "dir": str(d),
-                            "videos": videos,
-                        })
-
-    # 扫描各目录下的 project.json（新原地工作模式）
-    # 检查常见位置：当前目录下的子目录、用户主目录等
+                        outputs.append({"project": d.name, "type": "projects", "dir": str(d), "videos": videos})
     for candidate in sorted(Path(".").iterdir()):
         if candidate.is_dir() and not candidate.name.startswith("."):
             proj_json = candidate / "project.json"
@@ -531,43 +494,21 @@ def api_outputs_list():
                 for v in sorted(output_dir.glob("*.mp4")):
                     size_mb = v.stat().st_size / 1024 / 1024
                     rel = f"{candidate.name}/output/{v.name}"
-                    videos.append({
-                        "name": v.name,
-                        "path": str(v),
-                        "url": f"/api/serve-file?path={rel}",
-                        "size_mb": round(size_mb, 1),
-                    })
+                    videos.append({"name": v.name, "path": str(v), "url": f"/api/serve-file?path={rel}", "size_mb": round(size_mb, 1)})
                 if videos:
-                    outputs.append({
-                        "project": candidate.name,
-                        "type": "in-source",
-                        "dir": str(candidate),
-                        "videos": videos,
-                    })
-
+                    outputs.append({"project": candidate.name, "type": "in-source", "dir": str(candidate), "videos": videos})
     return jsonify(outputs)
-
 
 @app.route("/api/serve-file")
 def api_serve_file():
-    """提供视频文件访问（安全路径校验）"""
     file_path = request.args.get("path", "")
-
-    # 允许从 projects/ 和源目录提供文件
-    candidates = [
-        Path("projects") / file_path,
-        Path(file_path),
-        Path(file_path.replace("projects/", "", 1)),
-    ]
-
+    candidates = [Path("projects") / file_path, Path(file_path), Path(file_path.replace("projects/", "", 1))]
     for c in candidates:
         c = c.resolve()
         if c.exists() and c.is_file():
-            # 安全检查（可选扩展）
             ext = c.suffix.lower()
             if ext in (".mp4", ".jpg", ".png", ".gif", ".webm", ".mov"):
                 return send_from_directory(str(c.parent), c.name)
-
     return jsonify({"error": "文件不存在"}), 404
 
 
@@ -575,10 +516,7 @@ def api_serve_file():
 
 @app.route("/api/command-logs")
 def api_command_logs():
-    """列出所有项目的命令执行日志"""
     logs = []
-
-    # 扫描 projects/ 目录（旧项目）
     if PROJECTS_DIR.exists():
         for d in sorted(PROJECTS_DIR.iterdir()):
             if d.is_dir():
@@ -587,15 +525,9 @@ def api_command_logs():
                     try:
                         entries = json.loads(log_file.read_text(encoding="utf-8"))
                         if entries:
-                            logs.append({
-                                "project": d.name,
-                                "type": "projects",
-                                "entries": entries,
-                            })
+                            logs.append({"project": d.name, "type": "projects", "entries": entries})
                     except Exception:
                         pass
-
-    # 扫描当前目录（新原地工作模式）
     for candidate in sorted(Path(".").iterdir()):
         if candidate.is_dir() and not candidate.name.startswith("."):
             log_file = candidate / "commands_log.json"
@@ -603,15 +535,9 @@ def api_command_logs():
                 try:
                     entries = json.loads(log_file.read_text(encoding="utf-8"))
                     if entries:
-                        logs.append({
-                            "project": candidate.name,
-                            "type": "in-source",
-                            "dir": str(candidate),
-                            "entries": entries,
-                        })
+                        logs.append({"project": candidate.name, "type": "in-source", "dir": str(candidate), "entries": entries})
                 except Exception:
                     pass
-
     return jsonify(logs)
 
 
@@ -626,7 +552,6 @@ def api_config():
 # ============ 启动 ============
 
 def main():
-    # 检查是否正确在项目根目录运行
     if not (BASE_DIR / "config.yaml").exists():
         print(f"错误: 请在项目根目录运行")
         print(f"       cd {BASE_DIR} && python -m webui.app")

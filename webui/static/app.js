@@ -92,6 +92,7 @@ function startPipeline() {
         document.getElementById("status-text").textContent = "运行中...";
         document.getElementById("log-area").innerHTML = "";
         connectSSE();
+        startCommandPolling();
     })
     .catch(e => alert("启动失败: " + e));
 }
@@ -102,6 +103,7 @@ function stopPipeline() {
             document.getElementById("btn-start").disabled = false;
             document.getElementById("btn-stop").disabled = true;
             document.getElementById("status-text").textContent = "已停止";
+            stopCommandPolling();
         });
 }
 
@@ -132,6 +134,7 @@ function connectSSE() {
     };
 
     eventSource.onerror = function() {
+        stopCommandPolling();
         eventSource.close();
         eventSource = null;
         document.getElementById("btn-start").disabled = false;
@@ -170,7 +173,7 @@ function updatePhaseDots(msg) {
     }
 }
 
-const PHASE_ORDER = ["compress", "slice", "describe", "narrate", "plan", "validate", "execute"];
+const PHASE_ORDER = ["compress", "slice", "describe", "plan", "narrate", "validate", "execute"];
 
 function clearLog() {
     const logArea = document.getElementById("log-area");
@@ -372,6 +375,13 @@ function approvePrompt() {
 
 // 页面加载时初始化 Prompt Lab
 document.addEventListener("DOMContentLoaded", function() {
+    // Pipeline 页面：如果流水线在运行，启动轮询
+    if (document.getElementById("btn-start")) {
+        fetch("/api/pipeline/status")
+            .then(r => r.json())
+            .then(s => { if (s.running) startCommandPolling(); })
+            .catch(() => {});
+    }
     if (document.getElementById("prompt-select")) {
         // 加载 prompt 文件列表
         fetch("/api/prompts")
@@ -503,4 +513,81 @@ function escapeHtml(str) {
     const div = document.createElement("div");
     div.textContent = str;
     return div.innerHTML;
+}
+
+// ============ 命令审核 ============
+
+let cmdPollTimer = null;
+
+function startCommandPolling() {
+    if (cmdPollTimer) clearInterval(cmdPollTimer);
+    cmdPollTimer = setInterval(checkPendingCommand, 2000);
+    checkPendingCommand();
+}
+
+function stopCommandPolling() {
+    if (cmdPollTimer) { clearInterval(cmdPollTimer); cmdPollTimer = null; }
+}
+
+async function checkPendingCommand() {
+    try {
+        const videoDir = document.getElementById('video_dir').value.trim();
+        if (!videoDir) return;
+        const resp = await fetch('/api/pipeline/pending-command?dir=' + encodeURIComponent(videoDir));
+        const data = await resp.json();
+        const card = document.getElementById('command-review-card');
+        if (!card) return;
+
+        if (data.pending) {
+            card.style.display = 'block';
+            document.getElementById('command-editor').value = data.command;
+            document.getElementById('cmd-content-name').textContent = '📄 ' + (data.content_name || '未命名');
+            document.getElementById('cmd-status-badge').textContent = '待审核';
+        } else {
+            card.style.display = 'none';
+        }
+    } catch(e) {}
+}
+
+async function approveCommand() {
+    const cmd = document.getElementById('command-editor').value;
+    if (!cmd.trim()) { alert('命令为空'); return; }
+    const videoDir = document.getElementById('video_dir').value.trim();
+    if (!videoDir) { alert('请输入视频目录'); return; }
+
+    document.getElementById('cmd-status-badge').textContent = '运行中...';
+    try {
+        const resp = await fetch('/api/pipeline/approve-command', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({command: cmd, dir: videoDir}),
+        });
+        const data = await resp.json();
+        if (data.status === 'approved') {
+            document.getElementById('cmd-status-badge').textContent = '已批准';
+            document.getElementById('command-review-card').style.display = 'none';
+        }
+    } catch(e) {
+        alert('批准失败: ' + e);
+    }
+}
+
+async function rejectCommand() {
+    document.getElementById('cmd-status-badge').textContent = '驳回中...';
+    const videoDir = document.getElementById('video_dir').value.trim();
+    if (!videoDir) { alert('请输入视频目录'); return; }
+    try {
+        const resp = await fetch('/api/pipeline/reject-command', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({dir: videoDir}),
+        });
+        const data = await resp.json();
+        if (data.status === 'rejected') {
+            document.getElementById('cmd-status-badge').textContent = '已驳回';
+            document.getElementById('command-review-card').style.display = 'none';
+        }
+    } catch(e) {
+        alert('驳回失败: ' + e);
+    }
 }

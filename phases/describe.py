@@ -97,7 +97,7 @@ def run(project: dict, config: dict) -> dict:
         save_project(project)
 
     project["descriptions_file"] = str(desc_summary)
-    project["current_phase"] = "narrate"
+    project["current_phase"] = "plan"
     save_project(project)
     print(f"\n  ✓ 描述完成: {len(described)} 个片段 → {desc_dir}/")
     return project

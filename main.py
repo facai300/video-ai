@@ -19,7 +19,7 @@ PHASES = {
     "execute": "phases.execute",
 }
 
-PHASE_ORDER = ["compress", "slice", "describe", "narrate", "plan", "validate", "execute"]
+PHASE_ORDER = ["compress", "slice", "describe", "plan", "narrate", "validate", "execute"]
 
 
 def load_config(path: str = None) -> dict:

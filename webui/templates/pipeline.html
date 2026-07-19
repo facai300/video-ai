@@ -53,6 +53,21 @@
     </div>
 </div>
 
+<div class="card" id="command-review-card" style="display:none">
+    <div class="card-header">
+        <span>✏️ 命令审核</span>
+        <span id="cmd-status-badge" class="badge">待审核</span>
+    </div>
+    <div class="card-body">
+        <div style="margin-bottom:8px;color:#888;font-size:13px" id="cmd-content-name"></div>
+        <textarea id="command-editor" class="textarea" rows="12" style="font-family:'Courier New',monospace;font-size:13px"></textarea>
+        <div class="btn-row" style="margin-top:12px">
+            <button class="btn btn-success" onclick="approveCommand()">▶ 运行</button>
+            <button class="btn btn-warning" onclick="rejectCommand()">↻ 驳回修复</button>
+        </div>
+    </div>
+</div>
+
 <div class="card">
     <div class="card-header">
         <span>📋 实时日志</span>
