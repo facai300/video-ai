@@ -90,7 +90,7 @@ def run(project: dict, config: dict) -> dict:
             f"源视频：\n{source_info}\n\n"
             f"片段时间（以源视频为准）：\n{times_text}\n\n"
             f"解说文案见附件，需要根据文案内容生成旁白音轨并接入视频。"
-            f"命令中需包含用 edge-tts 或 ffmpeg 生成语音的步骤。\n\n"
+            f"命令中需包含用 moss-tts-nano 或 ffmpeg 生成语音的步骤。\n\n"
             f"中间产物放临时目录：{tmp_dir}"
         )
         save_prompt(project, f"editor_{i+1}", user_message)
@@ -102,31 +102,28 @@ def run(project: dict, config: dict) -> dict:
         )
         save_response(project, f"editor_{i+1}", {"response": command_response})
 
-        command = _extract_command(command_response)
+        # 提取命令：跳过 Python 和内部元数据，优先取 bash
+        from utils.command_extractor import extract_clean_command
+        command = extract_clean_command(command_response)
         if not command:
-            print(f"    ✗ 无法从 Gemini 输出中提取命令")
-            outputs.append({
-                "content": content_name,
-                "error": "无法提取命令",
-                "status": "failed",
-            })
+            print(f"    ✗ 无法提取命令，Gemini 返回空")
+            outputs.append({"content": content_name, "error": "无法提取命令", "status": "failed"})
             continue
-
-        print(f"    命令: {command[:160]}...")
-
+        print(f"    ↪ 提取到 {len(command)} 字符的命令")
 
         # ====== 自动发送修复师检查 ======
-        print(f"    [自动修复] 发送到修复 DeepSeek 检查命令...")
-        fixer_check_msg = fixer_prompt.replace("{error}", "请检查以下命令是否有语法或路径错误").replace("{command}", command)
-        save_prompt(project, f"auto_fix_{i+1}", fixer_check_msg)
-        fixer_response = ds_send(fixer_check_msg, "fixer", project, config)
-        save_response(project, f"auto_fix_{i+1}", {"response": fixer_response})
-        fixer_fixed = _extract_command(fixer_response)
-        if fixer_fixed and fixer_fixed != command:
-            command = fixer_fixed
-            print(f"    ✓ 修复师已优化命令")
-        else:
-            print(f"    ⚠ 修复师无改动")
+        if command.strip():
+            fixer_check_msg = fixer_prompt.replace("{error}", "请检查以下命令是否有语法或路径错误").replace("{command}", command)
+            save_prompt(project, f"auto_fix_{i+1}", fixer_check_msg)
+            fixer_response = ds_send(fixer_check_msg, "fixer", project, config)
+            save_response(project, f"auto_fix_{i+1}", {"response": fixer_response})
+            from utils.command_extractor import extract_clean_command as fix_extract
+            fixer_fixed = fix_extract(fixer_response)
+            if fixer_fixed and fixer_fixed != command and len(fixer_fixed) > 50:
+                command = fixer_fixed
+                print(f"    ✓ 修复师已优化命令 ({len(command)} 字符)")
+            else:
+                print(f"    ⚠ 修复师无改动，保持原命令")
 
         # ====== 用户审核命令（文件信号） ======
         from utils.pipeline_state import save_pending_command, wait_for_decision
@@ -164,7 +161,7 @@ def run(project: dict, config: dict) -> dict:
                 script_path = os.path.join(tmp_dir, f"run_cmd_{i}_{attempt}.sh")
                 os.makedirs(os.path.dirname(script_path), exist_ok=True)
                 with open(script_path, "w") as sh:
-                    sh.write("#!/bin/bash\nset -e\n")
+                    sh.write("#!/bin/bash\nset -e\nPATH=/home/erpao/video-ai/venv/bin:$PATH\nexport HF_ENDPOINT=https://hf-mirror.com\n")
                     sh.write(command)
                 os.chmod(script_path, 0o755)
                 proc = subprocess.Popen(
@@ -330,7 +327,8 @@ def _fix_with_deepseek(fixer_template: str, content_name: str, command: str,
     save_prompt(project, log_label, fix_message)
     retry_response = ds_send(fix_message, "fixer", project, config)
     save_response(project, log_label, {"response": retry_response})
-    return _extract_command(retry_response)
+    from utils.command_extractor import extract_clean_command
+    return extract_clean_command(retry_response)
 
 
 def _extract_command(response: str) -> str:
@@ -339,7 +337,10 @@ def _extract_command(response: str) -> str:
 
     # 查找 JSON 代码块（可能在文字说明后面）
     import re
-    json_match = re.search(r'```(?:\w*)\s*\n?([\s\S]*?)\n?```', text)
+    # 优先找 bash/sh 代码块，再找任何代码块
+    json_match = re.search(r'```(?:bash|sh)\s*\n?([\s\S]*?)\n?```', text)
+    if not json_match:
+        json_match = re.search(r'```(?:\w*)\s*\n?([\s\S]*?)\n?```', text)
     if json_match:
         text = json_match.group(1).strip()
 

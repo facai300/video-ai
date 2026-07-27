@@ -3,6 +3,6 @@
 为剪辑方案里的每个时间段生成解说
 输出格式
 时间码：xxx-xxx
-edge-tts情感化提示：xxx
+moss-tts-nano情感化提示：xxx
 解说文案：xxx
 只用输出结果，

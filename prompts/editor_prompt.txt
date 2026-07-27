@@ -2,8 +2,19 @@
 {source_info}
 片段时间参考（时间码以源视频为准）：
 {segment_times}
-这是一个剪辑方案文件和对应的解说文件
-必须melt完成剪辑方案里对应的剪辑手法
-使用melt处理视频文件 和edge-tts生成音频（音频要人类的味道）
-然后输出剪辑命令行
-最后只输出剪辑命令bash结果，不要有其他的文字。
+这是一个剪辑方案文件和对应的解说文件。
+必须melt完成剪辑方案里对应的剪辑手法。
+
+生成音频使用 moss-tts-nano 命令，格式：
+moss-tts-nano generate --text "解说词" --prompt-speech /home/erpao/video-ai/reference_voice.wav --output /tmp/segment_audio.wav
+
+音频混音要求（重要）：
+- 原视频背景音量：0.3（解说播放时） / 1.0（无解说时）
+- 解说音量：1.5
+- 解说播放时原视频声音降低但不静音，解说完后恢复
+- 使用 ffmpeg volume 滤镜控制音量
+
+然后直接输出 bash 剪辑命令。
+不要使用 Python 代码，不要用 Python 生成 bash，不要输出 ```python 代码块。
+只允许输出纯 bash 命令或 ```bash 代码块。
+最后只输出结果，不要有其他的文字。
