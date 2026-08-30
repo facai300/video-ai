@@ -19,8 +19,11 @@ def run(project: dict, config: dict) -> dict:
         raise RuntimeError("没有剪辑方案文件，请先运行方案阶段")
 
     if project.get("narration_file"):
-        print(f"  [跳过] 解说已生成")
-        return project
+        nf = Path(project["narration_file"])
+        if nf.exists():
+            print(f"  [跳过] 解说已生成")
+            return project
+        print(f"  [重做] 解说文件缺失，重新生成")
 
     narration_prompt = Path("prompts/narration_deepseek.txt").read_text(encoding="utf-8")
     user_message = "请根据附件中的视频描述文档和剪辑方案，生成一份解说词。"

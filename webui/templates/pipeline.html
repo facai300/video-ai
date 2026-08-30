@@ -39,6 +39,14 @@
                 </select>
                 <div id="resume-hint" class="hint-text" style="display:none">📌 检测到已有进度，将从中断处继续</div>
             </div>
+            <div class="form-group" style="flex:0; min-width:140px">
+                <label class="label" for="session-mode">会话模式</label>
+                <select id="session-mode" class="input">
+                    <option value="reuse">复用旧会话</option>
+                    <option value="new" selected>新会话</option>
+                </select>
+                <div class="hint-text">新会话 = 每次重新开始对话</div>
+            </div>
         </div>
     </div>
 </div>
@@ -48,6 +56,7 @@
         <div class="btn-row">
             <button class="btn btn-primary" id="btn-start" onclick="startPipeline()">▶ 开始运行</button>
             <button class="btn btn-danger" id="btn-stop" onclick="stopPipeline()" disabled>⏹ 停止</button>
+            <button class="btn btn-warning" onclick="cleanupFiles()" style="margin-left:8px">🗑 删除中间文件</button>
         </div>
         <div id="status-text" class="status-text">就绪</div>
     </div>

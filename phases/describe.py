@@ -8,8 +8,10 @@ from utils.project import save_project, save_prompt, save_response
 
 def run(project: dict, config: dict) -> dict:
     """执行描述阶段"""
+    session_mode = project.get("session_mode", "new")
     conversations = project.setdefault("conversations", {})
-    if "planner" in conversations:
+    if session_mode != "reuse" and "planner" in conversations:
+        # 新会话模式：重置 planner
         del conversations["planner"]
         save_project(project)
 
@@ -41,8 +43,12 @@ def run(project: dict, config: dict) -> dict:
     for seg_path in segments:
         seg_name = Path(seg_path).stem
         if seg_name in described:
-            print(f"  [跳过-已处理] {seg_name}")
-            continue
+            dpath = Path(described[seg_name])
+            if dpath.exists():
+                print(f"  [跳过-已处理] {seg_name}")
+                continue
+            # 文件不存在，重新处理
+            print(f"  [重做] {seg_name} 描述文件缺失，重新发送")
 
         print(f"  [发送] {seg_name} → 确认中 ...")
         save_prompt(project, f"describe_ack_{seg_name}", ack_prompt)

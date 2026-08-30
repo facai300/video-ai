@@ -79,11 +79,12 @@ function startPipeline() {
     }
 
     const startPhase = document.getElementById("start-phase").value;
+    const sessionMode = document.getElementById("session-mode").value;
 
     safeFetchJSON("/api/pipeline/start", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({video_dir: videoDir, phase: startPhase}),
+        body: JSON.stringify({video_dir: videoDir, phase: startPhase, session_mode: sessionMode}),
     })
     .then(data => {
         if (data.error) { alert(data.error); return; }
@@ -589,5 +590,34 @@ async function rejectCommand() {
         }
     } catch(e) {
         alert('驳回失败: ' + e);
+    }
+}
+
+// ============ 一键删除中间文件 ============
+
+async function cleanupFiles() {
+    const videoDir = document.getElementById("video_dir").value.trim();
+    if (!videoDir) { alert("请输入视频目录路径"); return; }
+
+    if (!confirm("确定删除所有中间文件吗？\n将删除：compressed / segments / descriptions / discussions / prompts / pending\n保留：原视频和 output 成片\n\n删除后项目将从 compress 阶段重新开始。")) {
+        return;
+    }
+
+    try {
+        const resp = await fetch("/api/pipeline/cleanup", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({dir: videoDir}),
+        });
+        const data = await resp.json();
+        if (data.status === "cleaned") {
+            alert(`✅ 已删除中间文件：${data.deleted.join(", ")}\n项目已重置到 compress 阶段`);
+            document.getElementById("status-text").textContent = "已清理，可重新运行";
+            document.getElementById("start-phase").value = "compress";
+        } else {
+            alert("清理失败: " + (data.error || "未知错误"));
+        }
+    } catch(e) {
+        alert("清理失败: " + e);
     }
 }

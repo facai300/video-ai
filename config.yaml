@@ -25,5 +25,10 @@ slicing:
   chunk_min_sec: 180
   chunk_max_sec: 300
 
+# 出网代理（moss-tts-nano 等下载 HuggingFace 模型时需要；留空则不设置）
+# 例如本机 Clash: http://127.0.0.1:7890
+proxy:
+  http: "http://127.0.0.1:7890"
+
 review:
   max_rounds: 3

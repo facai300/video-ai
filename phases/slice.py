@@ -22,8 +22,13 @@ def run(project: dict, config: dict) -> dict:
     # 检查是否已有切片结果（断点续传）
     existing_segments = project.get("segments", [])
     if existing_segments:
-        print(f"  [跳过] 已有 {len(existing_segments)} 个切片")
-        return project
+        # 检查实际文件是否存在
+        real_files = [s for s in existing_segments if Path(s).exists()]
+        if len(real_files) == len(existing_segments):
+            print(f"  [跳过] 已有 {len(existing_segments)} 个切片")
+            return project
+        else:
+            print(f"  [重做] 部分切片文件缺失（{len(real_files)}/{len(existing_segments)}），重新切片")
 
     chunk_index = 1  # 全局顺序编号
     all_chunks = []
@@ -54,11 +59,7 @@ def run(project: dict, config: dict) -> dict:
         all_times.update(times)
         chunk_index += len(chunks)
 
-    # 删除压缩目录及文件
-    compressed_dir = video_dir / "compressed"
-    if compressed_dir.exists():
-        print(f"\n  [清理] 删除压缩目录: {compressed_dir}")
-        shutil.rmtree(compressed_dir)
+    # 保留压缩目录（供重跑复用）
 
     project["segments"] = all_chunks
     project["segment_times"] = all_times

@@ -43,6 +43,7 @@ pipeline_status = {
     "video_dir": None,
     "log_queue": None,
     "thread": None,
+    "session_mode": "new",
 }
 
 PROJECTS_DIR = BASE_DIR / "projects"
@@ -107,6 +108,7 @@ def api_pullen_start():
     data = request.get_json()
     raw_input = data.get("video_dir", "")
     start_phase = data.get("phase", "compress")
+    session_mode = data.get("session_mode", "new")
     if pipeline_status["running"]:
         return jsonify({"error": "已有任务在运行"}), 400
     config = load_config()
@@ -115,10 +117,11 @@ def api_pullen_start():
     pipeline_status["stopped"] = False
     pipeline_status["phase"] = "resolve"
     pipeline_status["video_dir"] = raw_input
+    pipeline_status["session_mode"] = session_mode
     pipeline_status["log_queue"] = log_queue
     thread = threading.Thread(
         target=_run_pipeline_bg,
-        args=(raw_input, start_phase, config, log_queue),
+        args=(raw_input, start_phase, config, log_queue, session_mode),
         daemon=True,
     )
     pipeline_status["thread"] = thread
@@ -157,7 +160,63 @@ def api_pipeline_logs():
     return Response(generate(), mimetype="text/event-stream")
 
 
-def _run_pipeline_bg(raw_input: str, start_phase: str, config: dict, log_queue: queue.Queue):
+
+
+def _reset_phases_from(project: dict, start_phase: str):
+    """选择重做阶段：删除该阶段及之后阶段的文件，重置状态"""
+    import shutil
+    proj_dir = Path(project["video_dir"])
+
+    # 各阶段产生的文件/目录
+    phase_outputs = {
+        "compress": ["compressed"],
+        "slice": ["segments"],
+        "describe": ["descriptions"],
+        "plan": ["descriptions/clip_scheme.txt", "descriptions/clip_scheme_redo_*.txt"],
+        "narrate": ["descriptions/narration.txt"],
+        "validate": [],
+        "execute": ["output"],
+    }
+    # 各阶段对应的 project.json 状态键
+    phase_state_keys = {
+        "compress": ["current_phase"],
+        "slice": ["segments", "segment_times", "compressed"],
+        "describe": ["descriptions", "descriptions_file"],
+        "plan": ["plans", "clip_scheme_file", "clip_scheme_round"],
+        "narrate": ["narration_file", "narration_audio"],
+        "validate": ["validated", "validate_count"],
+        "execute": ["outputs"],
+    }
+
+    # 找到 start_phase 及之后的所有阶段
+    start_idx = PHASE_ORDER.index(start_phase)
+    affected = PHASE_ORDER[start_idx:]
+
+    # 删除文件
+    for phase in affected:
+        for pattern in phase_outputs.get(phase, []):
+            for p in proj_dir.glob(pattern):
+                if p.exists():
+                    if p.is_dir():
+                        shutil.rmtree(p)
+                    else:
+                        p.unlink()
+
+    # 重置 project.json 状态
+    for phase in affected:
+        for key in phase_state_keys.get(phase, []):
+            project.pop(key, None)
+
+    # 清理临时文件
+    if proj_dir.exists():
+        pending = proj_dir / "pending"
+        if pending.exists():
+            shutil.rmtree(pending)
+
+    project["current_phase"] = start_phase
+
+def _run_pipeline_bg(raw_input: str, start_phase: str, config: dict, log_queue: queue.Queue,
+                   session_mode: str = "new"):
     def log(msg: str):
         log_queue.put(msg)
         print(msg)
@@ -176,6 +235,18 @@ def _run_pipeline_bg(raw_input: str, start_phase: str, config: dict, log_queue: 
         else:
             log(f"🆕 创建新项目: {proj_name}")
             project = create_project(video_dir)
+        project["session_mode"] = session_mode
+        # 新会话模式：清空所有角色的会话
+        if session_mode != "reuse":
+            project["conversations"] = {}
+            log(f"  [会话] 新会话模式：所有角色会话已重置")
+        else:
+            log(f"  [会话] 复用模式：各角色使用已有会话")
+        # 选择从某阶段重做时，清理该阶段及之后阶段的文件
+        if start_phase != "compress":
+            _reset_phases_from(project, start_phase)
+            log(f"  [重做] 已清理 {start_phase} 及之后阶段的文件")
+        save_project(project)
         start_idx = PHASE_ORDER.index(start_phase)
         idx = start_idx
         while idx < len(PHASE_ORDER):
@@ -215,12 +286,22 @@ def _run_pipeline_bg(raw_input: str, start_phase: str, config: dict, log_queue: 
             pass
 
 
+
+def _resolve_m3u8_dir(raw: str) -> str:
+    """将 m3u8 URL 解析为项目目录"""
+    if is_m3u8_url(raw):
+        import hashlib
+        url_hash = hashlib.md5(raw.encode()).hexdigest()[:12]
+        return str(PROJECTS_DIR / f"m3u8_{url_hash}")
+    return raw.strip()
+
+
 # ============ 待审核命令 API（基于文件） ============
 
 @app.route("/api/pipeline/pending-command")
 def api_pending_command():
     from utils.pipeline_state import get_pending_command
-    video_dir = request.args.get("dir", "")
+    video_dir = _resolve_m3u8_dir(request.args.get("dir", ""))
     if not video_dir:
         return jsonify({"pending": False})
     pending = get_pending_command(video_dir)
@@ -228,11 +309,12 @@ def api_pending_command():
         return jsonify({"pending": False})
     return jsonify({"pending": True, "command": pending["command"], "content_name": pending["content_name"]})
 
+
 @app.route("/api/pipeline/approve-command", methods=["POST"])
 def api_approve_command():
     from utils.pipeline_state import approve_command
     data = request.get_json()
-    video_dir = data.get("dir", "")
+    video_dir = _resolve_m3u8_dir(data.get("dir", ""))
     approved = data.get("command", "")
     if not video_dir or not approved:
         return jsonify({"error": "参数不完整"}), 400
@@ -243,7 +325,7 @@ def api_approve_command():
 def api_reject_command():
     from utils.pipeline_state import reject_command
     data = request.get_json()
-    video_dir = data.get("dir", "")
+    video_dir = _resolve_m3u8_dir(data.get("dir", ""))
     if not video_dir:
         return jsonify({"error": "缺少项目路径"}), 400
     reject_command(video_dir)
@@ -547,6 +629,59 @@ def api_command_logs():
 def api_config():
     config = load_config()
     return jsonify(config)
+
+
+# ============ 中间文件清理 ============
+
+@app.route("/api/pipeline/cleanup", methods=["POST"])
+def api_pipeline_cleanup():
+    """一键删除中间文件（保留原视频和输出）"""
+    data = request.get_json()
+    video_dir = _resolve_m3u8_dir(data.get("dir", ""))
+    if not video_dir:
+        return jsonify({"error": "缺少项目路径"}), 400
+
+    proj_dir = Path(video_dir)
+    deleted = []
+    kept = []
+
+    # 删除的中间目录/文件
+    targets = ["compressed", "segments", "descriptions", "discussions", "prompts", "pending", "commands_log.json"]
+    for t in targets:
+        p = proj_dir / t
+        if p.exists():
+            import shutil
+            if p.is_dir():
+                shutil.rmtree(p)
+            else:
+                p.unlink()
+            deleted.append(t)
+
+    # 保留：原视频、output、project.json、project状态
+    if not (proj_dir / "output").exists():
+        (proj_dir / "output").mkdir(exist_ok=True)
+
+    # 重置 project.json 中间状态
+    from utils.project import load_project, save_project
+    try:
+        project = load_project(video_dir)
+        # 保留原视频和基本信息，清空处理状态
+        for key in ["compressed", "segments", "segment_times", "descriptions",
+                    "discussions", "plans", "outputs", "narration_file",
+                    "narration_audio", "clip_scheme_file", "validated",
+                    "validate_count", "descriptions_file", "creative_brief",
+                    "clip_scheme_round", "review_count", "conversations"]:
+            project.pop(key, None)
+        project["current_phase"] = "compress"
+        save_project(project)
+    except Exception as e:
+        return jsonify({"error": f"重置项目失败: {e}"}), 500
+
+    return jsonify({
+        "status": "cleaned",
+        "deleted": deleted,
+        "video_dir": video_dir,
+    })
 
 
 # ============ 启动 ============

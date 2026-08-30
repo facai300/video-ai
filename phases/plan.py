@@ -21,8 +21,11 @@ def run(project: dict, config: dict) -> dict:
             raise RuntimeError("没有描述文档，请先运行描述阶段")
 
     if project.get("plans"):
-        print(f"  [跳过] 已有 {len(project['plans'])} 个方案")
-        return project
+        cs = project.get("clip_scheme_file")
+        if cs and Path(cs).exists():
+            print(f"  [跳过] 已有 {len(project['plans'])} 个方案")
+            return project
+        print(f"  [重做] 方案文件缺失，重新生成")
 
     plan_prompt = Path("prompts/plan_deepseek.txt").read_text(encoding="utf-8")
 

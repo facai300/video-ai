@@ -24,10 +24,12 @@ def run(project: dict, config: dict) -> dict:
         return project
 
     if project.get("validated"):
-        print("  [跳过] 方案已验证通过")
-        project["current_phase"] = "execute"
-        save_project(project)
-        return project
+        if Path(clip_file).exists():
+            print("  [跳过] 方案已验证通过")
+            project["current_phase"] = "execute"
+            save_project(project)
+            return project
+        print(f"  [重做] 方案文件缺失，重新验证")
 
     if Path(clip_file).stat().st_size == 0:
         print("  ⚠ 方案文件为空，跳过验证直接进入执行阶段")

@@ -66,8 +66,12 @@ def run(project: dict, config: dict) -> dict:
 
         existing = [o for o in outputs if o.get("content") == content_name and o.get("status") == "success"]
         if existing:
-            print(f"  [跳过] {content_name} 已执行")
-            continue
+            # 检查输出目录是否有文件
+            out_dir = Path(existing[0].get("output_path", ""))
+            if out_dir.exists() and any(out_dir.iterdir()):
+                print(f"  [跳过] {content_name} 已执行")
+                continue
+            print(f"  [重做] {content_name} 输出文件缺失，重新执行")
 
         if not plan_text and not clip_scheme_file:
             print(f"  [跳过] {content_name} 无内容")
@@ -161,7 +165,16 @@ def run(project: dict, config: dict) -> dict:
                 script_path = os.path.join(tmp_dir, f"run_cmd_{i}_{attempt}.sh")
                 os.makedirs(os.path.dirname(script_path), exist_ok=True)
                 with open(script_path, "w") as sh:
-                    sh.write("#!/bin/bash\nset -e\nPATH=/home/erpao/video-ai/venv/bin:$PATH\nexport HF_ENDPOINT=https://hf-mirror.com\n")
+                    header = (
+                        "#!/bin/bash\nset -e\n"
+                        "PATH=/home/erpao/video-ai/venv/bin:$PATH\n"
+                        "export HF_ENDPOINT=https://hf-mirror.com\n"
+                    )
+                    # 出网代理：moss-tts-nano 等需要联网下载 HuggingFace 模型
+                    proxy = (config.get("proxy") or {}).get("http", "").strip()
+                    if proxy:
+                        header += f'export http_proxy="{proxy}"\nexport https_proxy="{proxy}"\n'
+                    sh.write(header)
                     sh.write(command)
                 os.chmod(script_path, 0o755)
                 proc = subprocess.Popen(
@@ -307,11 +320,7 @@ def run(project: dict, config: dict) -> dict:
             })
             print(f"    ✗ {content_name}: 执行失败（已重试 {max_retries} 次）")
 
-    try:
-        if tmp_dir.exists():
-            shutil.rmtree(tmp_dir)
-    except Exception:
-        pass
+    # 保留 /tmp 中间文件（供排查）
 
     project["outputs"] = outputs
     project["current_phase"] = "done"
@@ -328,7 +337,12 @@ def _fix_with_deepseek(fixer_template: str, content_name: str, command: str,
     retry_response = ds_send(fix_message, "fixer", project, config)
     save_response(project, log_label, {"response": retry_response})
     from utils.command_extractor import extract_clean_command
-    return extract_clean_command(retry_response)
+    fixed = extract_clean_command(retry_response).strip()
+    if fixed:
+        return fixed
+    # 修复师返回空命令时保留原命令，避免空命令被当作“执行成功”
+    print(f"    ⚠ 修复师返回空命令，保留原命令")
+    return command
 
 
 def _extract_command(response: str) -> str:
